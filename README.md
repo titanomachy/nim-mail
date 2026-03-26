@@ -1,4 +1,4 @@
-# nim-mail
+# mailclient
 
 IMAP and POP3 client library for Nim. Supports both synchronous and asynchronous APIs via `{.multisync.}`. No external dependencies — stdlib only.
 
@@ -31,7 +31,7 @@ POP3 (Post Office Protocol v3, [RFC 1939](https://www.rfc-editor.org/rfc/rfc1939
 ### Quick Start (Synchronous)
 
 ```nim
-import nim_mail
+import mailclient
 
 # Create client (plain text, port 110)
 let client = newPop3Client("mail.example.com")
@@ -63,7 +63,7 @@ client.quit()
 ### Quick Start (Asynchronous)
 
 ```nim
-import nim_mail
+import mailclient
 import std/asyncdispatch
 
 proc main() {.async.} =
@@ -162,7 +162,7 @@ IMAP (Internet Message Access Protocol v4rev1, [RFC 3501](https://www.rfc-editor
 ### Quick Start (Synchronous)
 
 ```nim
-import nim_mail
+import mailclient
 
 let client = newImapClient("imap.example.com")
 client.connect()
@@ -205,7 +205,7 @@ client.logout()
 ### Quick Start (Asynchronous)
 
 ```nim
-import nim_mail
+import mailclient
 import std/asyncdispatch
 
 proc main() {.async.} =

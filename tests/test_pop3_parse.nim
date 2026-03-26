@@ -1,5 +1,5 @@
 import std/unittest
-import nim_mail/pop3
+import mailclient/pop3
 
 suite "parseResponse":
   test "+OK with message":

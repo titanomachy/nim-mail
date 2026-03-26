@@ -1,4 +1,4 @@
-# nim-mail
+# mailclient
 
 IMAP and POP3 client library for Nim, written from scratch.
 
