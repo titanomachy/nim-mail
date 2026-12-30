@@ -1,15 +1,14 @@
 import std/[net, asyncnet, asyncdispatch, strutils]
-import ./types
+import ./types, ./private/transport
 export types
 
 type
   ImapClientBase*[SocketType] = ref object
-    socket: SocketType
+    stream: MailStream
     host*: string
     port*: Port
     useSsl*: bool
     limits*: MailLimits
-    connected: bool
     tagCounter: int
     capabilities*: seq[string]
     when defined(ssl):
@@ -85,7 +84,7 @@ proc nextTag(client: ImapClientBase): string =
 # ---------------------------------------------------------------------------
 
 proc parseFlags*(s: string): seq[string] =
-  ## Parse "(\\Seen \\Flagged \\Deleted)" into @["\\Seen", "\\Flagged", "\\Deleted"]
+  ## Parse "(\\Seen \\Flagged \\Deleted)" into ``@["\\Seen", "\\Flagged", "\\Deleted"]``
   var inner = s.strip()
   if inner.startsWith("(") and inner.endsWith(")"):
     inner = inner[1..^2]
@@ -107,7 +106,7 @@ proc parseCapabilities*(line: string): seq[string] =
       result.add(c)
 
 proc parseSearchResponse*(line: string): SearchResult =
-  ## Parse "SEARCH 1 2 3 4" into @[1, 2, 3, 4]
+  ## Parse "SEARCH 1 2 3 4" into ``@[1, 2, 3, 4]``
   var s = line
   if s.startsWith("SEARCH"):
     s = s[6..^1].strip()
@@ -309,22 +308,23 @@ proc parseFetchResponse*(lines: seq[string]): seq[FetchResult] =
 # Low-level I/O (multisync)
 # ---------------------------------------------------------------------------
 
-proc connect*(client: ImapClient | AsyncImapClient) {.multisync.} =
+template runIo(client: ImapClient | AsyncImapClient, operation: untyped): untyped =
   when client is ImapClient:
-    client.socket = newSocket()
-    when defined(ssl):
-      if client.useSsl:
-        client.sslContext.wrapSocket(client.socket)
-    client.socket.connect(client.host, client.port)
+    waitFor operation
   else:
-    client.socket = newAsyncSocket()
-    when defined(ssl):
-      if client.useSsl:
-        client.sslContext.wrapSocket(client.socket)
-    await client.socket.connect(client.host, client.port)
-  client.connected = true
-  let greeting = await client.socket.recvLine()
+    await operation
+
+proc connect*(client: ImapClient | AsyncImapClient) {.multisync.} =
+  ## Start a fresh session deadline before connecting and reading the greeting.
+  client.stream.close()
+  client.stream = newMailStream(client.limits)
+  when defined(ssl):
+    if client.useSsl:
+      client.stream.wrap(client.sslContext)
+  runIo(client, client.stream.open(client.host, client.port))
+  let greeting = runIo(client, client.stream.readLine())
   if not greeting.startsWith("* "):
+    client.stream.close()
     raise newImapError("Invalid server greeting: " & greeting)
   # Extract capabilities from greeting if present
   let capPos = greeting.find("CAPABILITY ")
@@ -333,43 +333,37 @@ proc connect*(client: ImapClient | AsyncImapClient) {.multisync.} =
     if bracketEnd >= 0:
       client.capabilities = parseCapabilities(greeting[capPos..bracketEnd - 1])
 
+proc literalSize(stream: MailStream, digits: string): int =
+  try:
+    if digits.len == 0 or not digits.allCharsInSet(Digits):
+      raise newException(ValueError, "expected decimal digits")
+    result = parseInt(digits)
+  except ValueError:
+    stream.close()
+    raise newImapError("Invalid IMAP literal length")
+  if result > stream.limits.maxMessageBytes:
+    stream.close()
+    raise newException(MessageTooLargeError, "IMAP literal exceeds message limit")
+
 proc readResponse(client: ImapClient | AsyncImapClient,
                   tag: string): Future[ImapResponse] {.multisync.} =
   result.tag = tag
   result.untagged = @[]
   while true:
-    var line = await client.socket.recvLine()
+    var line = runIo(client, client.stream.readLine())
     if line == "":
-      raise newImapError("Connection closed by server")
+      client.stream.close()
+      raise newImapError("Empty IMAP response line")
 
     # Handle literal data: if line ends with {N}
     while line.endsWith('}'):
       let braceStart = line.rfind('{')
       if braceStart < 0:
         break
-      let sizeStr = line[braceStart + 1..^2]
-      var litSize: int
-      try:
-        litSize = parseInt(sizeStr)
-      except ValueError:
-        break
-
-      when client is ImapClient:
-        var litData = ""
-        while litData.len < litSize:
-          let chunk = client.socket.recv(litSize - litData.len)
-          if chunk.len == 0:
-            raise newImapError("Connection closed during literal read")
-          litData.add(chunk)
-      else:
-        var litData = ""
-        while litData.len < litSize:
-          let chunk = await client.socket.recv(litSize - litData.len)
-          if chunk.len == 0:
-            raise newImapError("Connection closed during literal read")
-          litData.add(chunk)
+      let litSize = client.stream.literalSize(line[braceStart + 1..^2])
+      let litData = runIo(client, client.stream.readBytes(litSize))
       line = line[0..<braceStart] & litData
-      let continuation = await client.socket.recvLine()
+      let continuation = runIo(client, client.stream.readLine())
       if continuation.len > 0:
         line.add(continuation)
       else:
@@ -394,7 +388,7 @@ proc readResponse(client: ImapClient | AsyncImapClient,
 proc sendCommand(client: ImapClient | AsyncImapClient,
                  command: string): Future[ImapResponse] {.multisync.} =
   let tag = client.nextTag()
-  await client.socket.send(tag & " " & command & "\r\n")
+  runIo(client, client.stream.send(tag & " " & command & "\r\n"))
   result = await client.readResponse(tag)
 
 proc sendCommandChecked(client: ImapClient | AsyncImapClient,
@@ -429,8 +423,7 @@ proc capability*(client: ImapClient | AsyncImapClient): Future[seq[string]] {.mu
 
 proc logout*(client: ImapClient | AsyncImapClient) {.multisync.} =
   discard await client.sendCommand("LOGOUT")
-  client.socket.close()
-  client.connected = false
+  client.stream.close()
 
 # ---------------------------------------------------------------------------
 # Mailbox commands
@@ -550,13 +543,13 @@ proc append*(client: ImapClient | AsyncImapClient,
     cmd.add(" (" & flags.join(" ") & ")")
   cmd.add(" {" & $message.len & "}")
   let tag = client.nextTag()
-  await client.socket.send(tag & " " & cmd & "\r\n")
+  runIo(client, client.stream.send(tag & " " & cmd & "\r\n"))
   # Wait for continuation response (+)
-  let contLine = await client.socket.recvLine()
+  let contLine = runIo(client, client.stream.readLine())
   if not contLine.startsWith("+"):
     raise newImapError("Expected continuation, got: " & contLine)
   # Send the message data
-  await client.socket.send(message & "\r\n")
+  runIo(client, client.stream.send(message & "\r\n"))
   let resp = await client.readResponse(tag)
   if resp.kind != irkOk:
     raise newImapError("APPEND failed: " & resp.text)
@@ -600,9 +593,8 @@ proc uidCopy*(client: ImapClient | AsyncImapClient,
 # ---------------------------------------------------------------------------
 
 proc close*(client: ImapClient | AsyncImapClient) {.multisync.} =
-  if client.connected:
+  if client.stream.isOpen:
     try:
       await client.logout()
     except CatchableError:
-      client.socket.close()
-      client.connected = false
+      client.stream.close()

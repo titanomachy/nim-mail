@@ -1,15 +1,14 @@
 import std/[net, asyncnet, asyncdispatch, strutils]
-import ./types
+import ./types, ./private/transport
 export types
 
 type
   Pop3ClientBase*[SocketType] = ref object
-    socket: SocketType
+    stream: MailStream
     host*: string
     port*: Port
     useSsl*: bool
     limits*: MailLimits
-    connected: bool
     greeting*: string
     when defined(ssl):
       sslContext: SslContext
@@ -111,39 +110,38 @@ proc unstuffDot*(lines: seq[string]): seq[string] =
 # Low-level I/O (multisync)
 # ---------------------------------------------------------------------------
 
-proc connect*(client: Pop3Client | AsyncPop3Client) {.multisync.} =
+template runIo(client: Pop3Client | AsyncPop3Client, operation: untyped): untyped =
   when client is Pop3Client:
-    client.socket = newSocket()
-    when defined(ssl):
-      if client.useSsl:
-        client.sslContext.wrapSocket(client.socket)
-    client.socket.connect(client.host, client.port)
+    waitFor operation
   else:
-    client.socket = newAsyncSocket()
-    when defined(ssl):
-      if client.useSsl:
-        client.sslContext.wrapSocket(client.socket)
-    await client.socket.connect(client.host, client.port)
-  client.connected = true
-  let line = await client.socket.recvLine()
+    await operation
+
+proc connect*(client: Pop3Client | AsyncPop3Client) {.multisync.} =
+  ## Start a fresh session deadline before connecting and reading the greeting.
+  client.stream.close()
+  client.stream = newMailStream(client.limits)
+  when defined(ssl):
+    if client.useSsl:
+      client.stream.wrap(client.sslContext)
+  runIo(client, client.stream.open(client.host, client.port))
+  let line = runIo(client, client.stream.readLine())
   let resp = parseResponse(line)
   if not resp.ok:
+    client.stream.close()
     raise newPop3Error("Server rejected connection: " & resp.message)
   client.greeting = resp.message
 
 proc sendCommand(client: Pop3Client | AsyncPop3Client,
                  command: string): Future[Pop3Response] {.multisync.} =
-  await client.socket.send(command & "\r\n")
-  let line = await client.socket.recvLine()
+  runIo(client, client.stream.send(command & "\r\n"))
+  let line = runIo(client, client.stream.readLine())
   result = parseResponse(line)
 
 proc readMultiline(client: Pop3Client | AsyncPop3Client): Future[seq[string]] {.multisync.} =
   while true:
-    let line = await client.socket.recvLine()
+    let line = runIo(client, client.stream.readLine())
     if line == ".":
       break
-    if line == "":
-      raise newPop3Error("Connection closed during multi-line response")
     result.add(line)
   result = unstuffDot(result)
 
@@ -200,10 +198,29 @@ proc list*(client: Pop3Client | AsyncPop3Client,
   let resp = await client.sendCommandChecked("LIST " & $msgNum)
   result = parseMessageInfo(resp.message)
 
+proc readMessage(stream: MailStream): Future[string] {.async.} =
+  var first = true
+  while true:
+    let remaining = stream.limits.maxMessageBytes - result.len
+    # Allow one transparency dot and the CR that readLine strips.
+    let line = await stream.readLine(min(remaining, high(int) - 2) + 2)
+    if line == ".":
+      return
+    let start = int(line.startsWith(".."))
+    let separator = if first: 0 else: 2
+    if line.len - start > remaining - separator:
+      stream.close()
+      raise newException(MessageTooLargeError, "POP3 message exceeds byte limit")
+    if not first:
+      result.add("\r\n")
+    result.add(line[start..^1])
+    first = false
+
 proc retr*(client: Pop3Client | AsyncPop3Client,
            msgNum: int): Future[string] {.multisync.} =
-  let lines = await client.sendCommandMulti("RETR " & $msgNum)
-  result = lines.join("\r\n")
+  ## Enforce maxMessageBytes on unstuffed content including internal CRLF.
+  discard await client.sendCommandChecked("RETR " & $msgNum)
+  result = runIo(client, client.stream.readMessage())
 
 proc dele*(client: Pop3Client | AsyncPop3Client,
            msgNum: int) {.multisync.} =
@@ -217,8 +234,9 @@ proc rset*(client: Pop3Client | AsyncPop3Client) {.multisync.} =
 
 proc top*(client: Pop3Client | AsyncPop3Client,
           msgNum, lines: int): Future[string] {.multisync.} =
-  let data = await client.sendCommandMulti("TOP " & $msgNum & " " & $lines)
-  result = data.join("\r\n")
+  ## Enforce maxMessageBytes on unstuffed content including internal CRLF.
+  discard await client.sendCommandChecked("TOP " & $msgNum & " " & $lines)
+  result = runIo(client, client.stream.readMessage())
 
 proc uidl*(client: Pop3Client | AsyncPop3Client): Future[seq[MessageUid]] {.multisync.} =
   let lines = await client.sendCommandMulti("UIDL")
@@ -231,13 +249,11 @@ proc uidl*(client: Pop3Client | AsyncPop3Client,
 
 proc quit*(client: Pop3Client | AsyncPop3Client) {.multisync.} =
   discard await client.sendCommand("QUIT")
-  client.socket.close()
-  client.connected = false
+  client.stream.close()
 
 proc close*(client: Pop3Client | AsyncPop3Client) {.multisync.} =
-  if client.connected:
+  if client.stream.isOpen:
     try:
       await client.quit()
     except CatchableError:
-      client.socket.close()
-      client.connected = false
+      client.stream.close()

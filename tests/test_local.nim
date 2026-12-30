@@ -1,4 +1,4 @@
-import std/[asyncdispatch, net, unittest]
+import std/[asyncdispatch, net, strutils, unittest]
 import nim_mail
 import local_server
 
@@ -28,13 +28,13 @@ const
     reply("+O"), pauseMs(5), reply("K ready\r\n"),
     expectCommand("QUIT"), reply("+OK bye\r\n")]
 
-template runClientCall(call: untyped) =
-  when typeof(call) is Future[void]:
+template runClientCall(call: untyped): untyped =
+  when typeof(call) is Future:
     waitFor call
   else:
     call
 
-template greetingTests(label, constructor, script, errorType: untyped) =
+template greetingTests(label, constructor, script: untyped) =
   suite label:
     test "read a split greeting":
       withServer(script, port):
@@ -50,10 +50,121 @@ template greetingTests(label, constructor, script, errorType: untyped) =
       withServer([dropConnection()], port):
         let client = constructor(Loopback, port)
         defer: runClientCall(client.close())
-        expect errorType:
+        expect IncompleteResponseError:
           runClientCall(client.connect())
 
-greetingTests("IMAP", newImapClient, ImapGreeting, ImapError)
-greetingTests("Async IMAP", newAsyncImapClient, ImapGreeting, ImapError)
-greetingTests("POP3", newPop3Client, Pop3Greeting, Pop3Error)
-greetingTests("Async POP3", newAsyncPop3Client, Pop3Greeting, Pop3Error)
+greetingTests("IMAP", newImapClient, ImapGreeting)
+greetingTests("Async IMAP", newAsyncImapClient, ImapGreeting)
+greetingTests("POP3", newPop3Client, Pop3Greeting)
+greetingTests("Async POP3", newAsyncPop3Client, Pop3Greeting)
+
+template deadlineTests(label, constructor, greeting, command: untyped) =
+  suite label:
+    test "stalled greeting closes the socket":
+      withServer([pauseMs(150), expectDisconnect()], port):
+        let client = constructor(Loopback, port, limits = MailLimits(readTimeoutMs: 50))
+        expect MailTimeoutError:
+          runClientCall(client.connect())
+
+    test "a partial command response is incomplete":
+      withServer([reply(greeting), expectCommand(command), reply("partial")], port):
+        let client = constructor(Loopback, port)
+        runClientCall(client.connect())
+        expect IncompleteResponseError:
+          runClientCall(client.noop())
+
+    test "progress cannot renew the session":
+      withServer([reply(greeting), expectCommand(command), pauseMs(120),
+                  reply("a"), pauseMs(120), reply("b"),
+                  expectDisconnect(280)], port):
+        let limits = MailLimits(readTimeoutMs: 350, sessionTimeoutMs: 400)
+        let client = constructor(Loopback, port, limits = limits)
+        runClientCall(client.connect())
+        expect MailTimeoutError:
+          runClientCall(client.noop())
+
+deadlineTests("IMAP deadlines", newImapClient, "* OK hi\r\n", "A1 NOOP")
+deadlineTests("Async IMAP deadlines", newAsyncImapClient, "* OK hi\r\n", "A1 NOOP")
+deadlineTests("POP3 deadlines", newPop3Client, "+OK hi\r\n", "NOOP")
+deadlineTests("Async POP3 deadlines", newAsyncPop3Client, "+OK hi\r\n", "NOOP")
+
+const MiB = 1_048_576
+
+proc literalScript(size: string): seq[Step] =
+  @[reply("* OK ready\r\n"), expectCommand("A1 UID FETCH 42 (BODY.PEEK[])"),
+    reply("* 1 FETCH (BODY[] {" & size & "}\r\n")]
+
+template literalTests(label, constructor: untyped) =
+  suite label:
+    test "accept exactly 1 MiB":
+      let script = literalScript($MiB) & @[reply(repeat('x', MiB) & ")\r\nA1 OK done\r\n"),
+        expectCommand("A2 LOGOUT"), reply("A2 OK bye\r\n")]
+      withServer(script, port):
+        let client = constructor(Loopback, port)
+        defer: runClientCall(client.close())
+        runClientCall(client.connect())
+        let response = runClientCall(client.uidFetch("42", "(BODY.PEEK[])"))
+        check response.untagged[0].count('x') == MiB
+
+    test "reject a length before waiting for data":
+      for size in [$(MiB + 1), "", "-1", "+1", "1_0", "abc", repeat('9', 30)]:
+        withServer(literalScript(size) & @[expectDisconnect()], port):
+          let client = constructor(Loopback, port, limits = MailLimits(readTimeoutMs: 200))
+          defer: runClientCall(client.close())
+          runClientCall(client.connect())
+          if size == $(MiB + 1):
+            expect MessageTooLargeError:
+              discard runClientCall(client.uidFetch("42", "(BODY.PEEK[])"))
+          else:
+            expect ImapError:
+              discard runClientCall(client.uidFetch("42", "(BODY.PEEK[])"))
+
+literalTests("IMAP literals", newImapClient)
+literalTests("Async IMAP literals", newAsyncImapClient)
+
+proc messageScript(data: string): seq[Step] =
+  @[reply("+OK ready\r\n"), expectCommand("RETR 1"), reply("+OK message\r\n" & data)]
+
+template messageTests(label, constructor: untyped) =
+  suite label:
+    test "count unstuffed bytes, blank lines and CRLF up to 1 MiB":
+      let body = ".\r\n\r\n" & repeat('x', MiB - 5)
+      let script = messageScript("." & body & "\r\n.\r\n") &
+        @[expectCommand("QUIT"), reply("+OK bye\r\n")]
+      withServer(script, port):
+        let client = constructor(Loopback, port)
+        defer: runClientCall(client.close())
+        runClientCall(client.connect())
+        let message = runClientCall(client.retr(1))
+        check message.len == MiB
+        check message == body
+
+    test "reject a cumulative excess of one byte":
+      let data = "a\r\n" & repeat('x', MiB - 2) & "\r\n"
+      withServer(messageScript(data) & @[expectDisconnect()], port):
+        let client = constructor(Loopback, port, limits = MailLimits(readTimeoutMs: 500))
+        defer: runClientCall(client.close())
+        runClientCall(client.connect())
+        expect MessageTooLargeError:
+          discard runClientCall(client.retr(1))
+
+    test "bound TOP before the end of a long line":
+      withServer([reply("+OK ready\r\n"), expectCommand("TOP 1 0"),
+                  reply("+OK headers\r\nlong header"), expectDisconnect()], port):
+        let client = constructor(Loopback, port,
+          limits = MailLimits(maxMessageBytes: 4, readTimeoutMs: 200))
+        defer: runClientCall(client.close())
+        runClientCall(client.connect())
+        expect MessageTooLargeError:
+          discard runClientCall(client.top(1, 0))
+
+    test "missing dot line cannot return a partial message":
+      withServer(messageScript("partial\r\n."), port):
+        let client = constructor(Loopback, port)
+        defer: runClientCall(client.close())
+        runClientCall(client.connect())
+        expect IncompleteResponseError:
+          discard runClientCall(client.retr(1))
+
+messageTests("POP3 messages", newPop3Client)
+messageTests("Async POP3 messages", newAsyncPop3Client)

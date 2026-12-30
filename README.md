@@ -401,9 +401,10 @@ type
 
 ## Session limits
 
-All four client constructors accept an optional `limits` argument. They validate
-and store the settings. **IMAP and POP3 socket operations do not yet enforce
-these limits.**
+All four clients start a monotonic session deadline in `connect()`. The
+connection wait uses `connectTimeoutMs`. Each subsequent socket read or
+write, including the greeting, uses `readTimeoutMs`. Progress never extends
+the session. The system DNS resolver can block before socket polling begins.
 
 ```nim
 import nim_mail
@@ -416,14 +417,21 @@ By default, connection and read waits each have 5 seconds, a session has
 15 seconds, and a message may contain up to 1 MiB. Constructors raise
 `ValueError` for nonpositive limits or timeouts over 2,147,483,647 ms.
 
-Call `startSession(limits)` once and reuse the result. Before each wait,
-`session.waitMs(limits.readTimeoutMs)` caps the requested timeout at the
-remaining whole milliseconds on a monotonic clock. It raises
-`MailTimeoutError` when less than 1 ms remains.
+IMAP checks each advertised literal length before reading its data.
+Malformed or overflowing lengths raise `ImapError`. POP3 checks the size of
+the message returned by `retr` or `top` as it arrives. The count includes
+CRLF between lines and excludes extra transparency dots and the final
+dot line.
 
-Run the [simulated reads](examples/session_limits.nim) without a mail server.
+A timeout (`MailTimeoutError`), premature EOF (`IncompleteResponseError`),
+or size violation (`MessageTooLargeError`) closes the connection.
+Call `connect()` again to start a new session.
+
+Run the [local size checks](examples/local_limits.nim) or the
+[deadline simulation](examples/session_limits.nim) without a mail account.
 
 ```sh
+nim c -r --outdir:build examples/local_limits.nim
 nim c -r --outdir:build examples/session_limits.nim
 ```
 
@@ -518,8 +526,8 @@ nimble test          # Parser, limits and integration tests
 ```
 
 Both commands compile with `-d:ssl` and write binaries to `build/`. The tests
-use plaintext on loopback and need no mail account. They check split greetings
-and early disconnects with both synchronous and asynchronous clients.
+use plaintext on loopback and need no mail account. They check split greetings,
+disconnects, deadlines and message size boundaries with both synchronous and asynchronous clients.
 
 The [local greeting example](examples/local_greetings.nim) reads IMAP
 capabilities synchronously and a POP3 greeting asynchronously.

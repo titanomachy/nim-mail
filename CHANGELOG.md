@@ -2,12 +2,20 @@
 
 ## Unreleased
 
+### Category 03 — Bounded IMAP and POP3 connections
+
+- Enforced connection, greeting, read, write and session timeouts for both
+  APIs. Timeouts and incomplete responses close the connection.
+- Rejected malformed, overflowing and oversized IMAP literal lengths before
+  reading the literal. Bounded POP3 RETR and TOP and detected missing dot lines.
+- Added a local example and loopback tests for the 1 MiB boundary, oversized
+  announcements without data, stalled greetings and slow replies.
+
 ### Category 02 — Configurable limits and typed errors
 
 - Added optional connection, read, session and message limits to all four
   constructors while preserving existing calls.
-- Added monotonic session timing and a simulated read example. Socket
-  enforcement remains pending.
+- Added monotonic session timing and a simulated read example.
 - Added TLS, timeout, message size and incomplete response errors alongside
   `AuthenticationError` under `MailError`.
 - Included boundary, repeated read and exception hierarchy tests in `nimble test`.

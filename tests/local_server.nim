@@ -8,7 +8,7 @@ const
   TimeoutMs = 3000
 
 type
-  Action = enum sendBytes, readCommand, delay, disconnect
+  Action = enum sendBytes, readCommand, delay, disconnect, readEof
   Step* = object
     action: Action
     data: string
@@ -33,6 +33,9 @@ func pauseMs*(milliseconds: Natural): Step =
 func dropConnection*(): Step =
   Step(action: disconnect)
 
+func expectDisconnect*(withinMs: Positive = TimeoutMs): Step =
+  Step(action: readEof, milliseconds: withinMs)
+
 proc serve(session: ptr Session) {.thread.} =
   try:
     var pending = @[session.listener.getFd()]
@@ -46,6 +49,9 @@ proc serve(session: ptr Session) {.thread.} =
       of sendBytes: peer.send(step.data)
       of delay: sleep(step.milliseconds)
       of disconnect: return
+      of readEof:
+        if peer.recv(1, step.milliseconds) != "":
+          raise newException(IOError, "Expected client disconnect")
       of readCommand:
         if peer.recv(step.data.len, TimeoutMs) != step.data:
           raise newException(IOError, "Unexpected command at step " & $(index + 1))
