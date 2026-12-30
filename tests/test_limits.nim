@@ -25,6 +25,26 @@ suite "Mail limits":
         expect ValueError:
           discard newImapClient("host", limits = limits)
 
+  test "read and submission deadlines expire independently":
+    let
+      start = getMonoTime()
+      incoming = MailLimits(maxMessageBytes: 1_048_576, sessionTimeoutMs: 15_000)
+      outgoing = MailLimits(sessionTimeoutMs: 8_000)
+    proc checkDeadline(limits: MailLimits, expectedMs: int) =
+      let session = startSession(limits, start)
+      let expiry = start + initDuration(milliseconds = expectedMs)
+      check session.waitMs(20_000, start) == expectedMs
+      check session.waitMs(20_000, expiry - initDuration(milliseconds = 1)) == 1
+      expect MailTimeoutError:
+        discard session.waitMs(20_000, expiry)
+
+    checkDeadline(newImapClient("host", limits = incoming).limits, 15_000)
+    checkDeadline(newAsyncImapClient("host", limits = incoming).limits, 15_000)
+    checkDeadline(newPop3Client("host", limits = incoming).limits, 15_000)
+    checkDeadline(newAsyncPop3Client("host", limits = incoming).limits, 15_000)
+    checkDeadline(newSmtpClient("host", limits = outgoing).limits, 8_000)
+    checkDeadline(newAsyncSmtpClient("host", limits = outgoing).limits, 8_000)
+
   test "each read shares the original deadline":
     let
       start = getMonoTime()

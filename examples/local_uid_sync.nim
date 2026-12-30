@@ -13,7 +13,8 @@ withServer([reply("* OK ready\r\n"),
             expectCommand("A4 UID FETCH 42 (UID BODY.PEEK[])"),
             reply("* 1 FETCH (UID 42 BODY[] {7}\r\n\r\nHello)\r\nA4 OK done\r\n"),
             expectCommand("A5 LOGOUT"), reply("A5 OK bye\r\n")], port):
-  let client = newImapClient(Loopback, port)
+  let limits = MailLimits(maxMessageBytes: 1_048_576, sessionTimeoutMs: 15_000)
+  let client = newImapClient(Loopback, port, limits = limits)
   defer: client.close()
   client.connect()
 

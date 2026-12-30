@@ -10,6 +10,23 @@ template run(call: untyped): untyped =
 
 template smtpTests(label, constructor: untyped) =
   suite label:
+    test "a short attempt expires despite progress while another stays open":
+      withServer([reply("220 ready\r\n"), expectCommand("QUIT"),
+                  reply("221 bye\r\n")], port):
+        let client = constructor(Loopback, port, limits = MailLimits(sessionTimeoutMs: 8_000))
+        defer: client.close()
+        check run(client.connect()).code == 220
+        withServer([reply("220 ready\r\n"), expectCommand("EHLO local"),
+                    pauseMs(120), reply("250-host\r\n"), pauseMs(120),
+                    reply("250-SIZE 100\r\n"), expectDisconnect(280)], otherPort):
+          let other = constructor(Loopback, otherPort,
+            limits = MailLimits(readTimeoutMs: 350, sessionTimeoutMs: 400))
+          defer: other.close()
+          check run(other.connect()).code == 220
+          expect MailTimeoutError:
+            discard run(other.ehlo("local"))
+        check run(client.quit()).code == 221
+
     test "reject oversized input, binary data and overlong lines before MAIL":
       withServer([reply("220 ready\r\n"), expectCommand("EHLO local"),
                   reply("250 ok\r\n"), expectCommand("QUIT"), reply("221 bye\r\n")], port):
@@ -84,7 +101,7 @@ template smtpTests(label, constructor: untyped) =
         of "malformed": script.add([reply("bad secret\r\n"), expectDisconnect()])
         else: script.add([reply("451 secret\r\n"), expectCommand("QUIT"), reply("221 bye\r\n")])
         withServer(script, port):
-          let client = constructor(Loopback, port, limits = MailLimits(readTimeoutMs: 150))
+          let client = constructor(Loopback, port, limits = MailLimits(readTimeoutMs: 150, sessionTimeoutMs: 8_000))
           defer: client.close()
           discard run(client.connect())
           discard run(client.ehlo("local"))

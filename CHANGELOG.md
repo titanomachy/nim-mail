@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Category 13 — Acceptance tests and usage examples
+
+- Added blocking and async checks for independent message limits and fixed
+  session deadlines across IMAP, POP3 and SMTP connections.
+- Updated the local UID and envelope examples to set explicit limits and
+  show what happens when the final SMTP acknowledgment is lost.
+- Documented the tested toolchain, local suite and optional MIME checks.
+  Updated sign-in examples to prompt for credentials and included SMTP in
+  the package description.
+
 ### Category 12 — Optional MIME reading and composition
 
 - Added an OpenParser example that decodes an IMAP message and sends UTF-8

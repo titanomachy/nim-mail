@@ -81,68 +81,36 @@ POP3 (Post Office Protocol v3, [RFC 1939](https://www.rfc-editor.org/rfc/rfc1939
 
 ```nim
 import nim_mail
-import std/net
+import std/[net, terminal]
 
-let client = newPop3Client("mail.example.com", Port(995), useSsl = true)
-client.connect()
+proc main() =
+  let password = readPasswordFromStdin()
+  let client = newPop3Client("pop3.example.com", Port(995), useSsl = true)
+  defer: client.close()
+  client.connect()
+  client.login("user@example.com", password)
+  let mailbox = client.stat()
+  echo "Messages: ", mailbox.count
 
-# Authenticate
-client.login("user@example.com", "password")
-
-# Check mailbox
-let stats = client.stat()
-echo "Messages: ", stats.count, ", Total size: ", stats.size, " bytes"
-
-# List all messages
-let messages = client.list()
-for msg in messages:
-  echo "Message #", msg.id, ": ", msg.size, " bytes"
-
-# Retrieve a message
-let content = client.retr(1)
-echo content
-
-# Delete a message
-client.dele(1)
-
-# Disconnect (sends QUIT, applies deletions)
-client.quit()
+main()
 ```
 
 ### Quick Start (Asynchronous)
 
 ```nim
 import nim_mail
-import std/[asyncdispatch, net]
+import std/[asyncdispatch, net, terminal]
 
 proc main() {.async.} =
-  let client = newAsyncPop3Client("mail.example.com", Port(995), useSsl = true)
+  let password = readPasswordFromStdin()
+  let client = newAsyncPop3Client("pop3.example.com", Port(995), useSsl = true)
+  defer: await client.close()
   await client.connect()
-  await client.login("user@example.com", "password")
-
-  let stats = await client.stat()
-  echo "Messages: ", stats.count
-
-  let messages = await client.list()
-  for msg in messages:
-    echo "Message #", msg.id, ": ", msg.size, " bytes"
-
-  let content = await client.retr(1)
-  echo content
-
-  await client.quit()
+  await client.login("user@example.com", password)
+  let mailbox = await client.stat()
+  echo "Messages: ", mailbox.count
 
 waitFor main()
-```
-
-### SSL/TLS Connection
-
-```nim
-# POP3S (implicit TLS, port 995)
-let client = newPop3Client("mail.example.com", port = Port(995), useSsl = true)
-client.connect()
-client.login("user@example.com", "password")
-# ...
 ```
 
 ### POP3 API Reference
@@ -212,80 +180,36 @@ IMAP (Internet Message Access Protocol v4rev1, [RFC 3501](https://www.rfc-editor
 
 ```nim
 import nim_mail
-import std/net
+import std/[net, terminal]
 
-let client = newImapClient("imap.example.com", Port(993), useSsl = true)
-client.connect()
-client.login("user@example.com", "password")
+proc main() =
+  let password = readPasswordFromStdin()
+  let client = newImapClient("imap.example.com", Port(993), useSsl = true)
+  defer: client.close()
+  client.connect()
+  client.login("user@example.com", password)
+  let mailbox = client.examineUids("INBOX")
+  echo "Messages: ", mailbox.uids.len
 
-# List mailboxes
-let mailboxes = client.list()
-for mb in mailboxes:
-  echo mb.name, " (", mb.flags.join(", "), ")"
-
-# Select a mailbox
-let status = client.select("INBOX")
-echo "Messages: ", status.exists
-echo "Recent: ", status.recent
-echo "Unseen: ", status.unseen
-
-# Search for unseen messages
-let unseenIds = client.search("UNSEEN")
-echo "Unseen message IDs: ", unseenIds
-
-# Fetch message flags and sizes
-let resp = client.fetch("1:*", "(FLAGS RFC822.SIZE)")
-for line in resp.untagged:
-  echo line
-
-# Mark messages as seen
-discard client.store("1:3", "+FLAGS", @["\\Seen"])
-
-# Copy messages to another folder
-client.copy("1:3", "Archive")
-
-# Delete and expunge
-discard client.store("1", "+FLAGS", @["\\Deleted"])
-client.expunge()
-
-# Disconnect
-client.logout()
+main()
 ```
 
 ### Quick Start (Asynchronous)
 
 ```nim
 import nim_mail
-import std/[asyncdispatch, net]
+import std/[asyncdispatch, net, terminal]
 
 proc main() {.async.} =
+  let password = readPasswordFromStdin()
   let client = newAsyncImapClient("imap.example.com", Port(993), useSsl = true)
+  defer: await client.close()
   await client.connect()
-  await client.login("user@example.com", "password")
-
-  let status = await client.select("INBOX")
-  echo "Messages: ", status.exists
-
-  let unseenIds = await client.search("UNSEEN")
-  echo "Unseen: ", unseenIds
-
-  let resp = await client.fetch("1:10", "(FLAGS UID RFC822.SIZE)")
-  for line in resp.untagged:
-    echo line
-
-  await client.logout()
+  await client.login("user@example.com", password)
+  let mailbox = await client.examineUids("INBOX")
+  echo "Messages: ", mailbox.uids.len
 
 waitFor main()
-```
-
-### SSL/TLS Connection
-
-```nim
-# IMAPS (implicit TLS, port 993)
-let client = newImapClient("imap.example.com", port = Port(993), useSsl = true)
-client.connect()
-client.login("user@example.com", "password")
-# ...
 ```
 
 ### IMAP API Reference
@@ -373,7 +297,8 @@ message. A wrong UID raises `ImapError`. With an asynchronous client,
 `await` both calls.
 
 Run the [local synchronization example](examples/local_uid_sync.nim) to
-see a changed UIDVALIDITY and a message disappearing between commands.
+read UID 42 with a 1 MiB message limit and a 15-second session deadline.
+The example also handles a changed UIDVALIDITY and a missing message.
 
 ```sh
 nim c -r --outdir:build examples/local_uid_sync.nim
@@ -612,7 +537,10 @@ The client never retries automatically. A lost acknowledgment can mean
 the server already queued the message. Avoid logging reply text because
 servers can echo private data.
 
-Run the [mixed recipient example](examples/local_envelope.nim) on loopback.
+The [mixed recipient example](examples/local_envelope.nim) runs two
+independent loopback submissions with an 8-second deadline each. The first
+server confirms delivery with 250. The second reads the entire message
+and disconnects. Only Ada, whose RCPT succeeded, gets `deliveryUncertain`.
 
 ```sh
 nim c -r --outdir:build examples/local_envelope.nim
@@ -704,12 +632,13 @@ nim c -r --outdir:build examples/session_limits.nim
 
 ## Error Handling
 
+Use a verified TLS client and supply the password at runtime.
 Catch specific mail errors before the shared `MailError` base class.
 
 ```nim
 try:
   client.connect()
-  client.login("user", "wrong_password")
+  client.login("user", password)
 except AuthenticationError as e:
   echo "Login failed: ", e.msg
 except Pop3Error as e:
@@ -742,7 +671,7 @@ IOError
 ```nim
 let client = newPop3Client("mail.example.com", Port(995), useSsl = true)
 client.connect()
-client.login("user@example.com", "password")
+client.login("user@example.com", password)
 
 let stats = client.stat()
 for i in 1..stats.count:
@@ -757,7 +686,7 @@ client.quit()
 ```nim
 let client = newImapClient("imap.example.com", Port(993), useSsl = true)
 client.connect()
-client.login("user@example.com", "password")
+client.login("user@example.com", password)
 let status = client.select("INBOX")
 
 let unseen = client.search("UNSEEN")
@@ -786,11 +715,14 @@ client.expunge()
 
 ## Local testing
 
-Run these commands from the repository root with Nim 2 and OpenSSL installed.
+Tested on Linux x86-64 with nim-mail 0.1.0, Nim 2.4.4 (C backend,
+ORC, threads on) and OpenSSL 4.1.1. Run from the repository root.
+The [optional MIME tests](#optional-mime-example) run separately.
 
 ```sh
 nimble integration   # Local server and client tests
 nimble test          # Parser, limits and integration tests
+nim doc --project -d:ssl --outdir:build/docs src/nim_mail.nim
 ```
 
 `nimble test` also builds and runs separate import checks for `nim_mail`,

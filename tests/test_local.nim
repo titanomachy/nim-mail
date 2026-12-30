@@ -88,7 +88,10 @@ deadlineTests("Async IMAP deadlines", newAsyncImapClient, "* OK hi\r\n", "A1 NOO
 deadlineTests("POP3 deadlines", newPop3Client, "+OK hi\r\n", "NOOP")
 deadlineTests("Async POP3 deadlines", newAsyncPop3Client, "+OK hi\r\n", "NOOP")
 
-const MiB = 1_048_576
+const
+  MiB = 1_048_576
+  incoming = MailLimits(maxMessageBytes: MiB, sessionTimeoutMs: 15_000)
+  small = MailLimits(maxMessageBytes: 3, sessionTimeoutMs: 2_000)
 
 proc literalScript(size: string): seq[Step] =
   @[reply("* OK ready\r\n"), expectCommand("A1 UID FETCH 42 (BODY.PEEK[])"),
@@ -160,9 +163,15 @@ template literalTests(label, constructor: untyped) =
       let script = literalScript($MiB) & @[reply(repeat('x', MiB) & ")\r\nA1 OK done\r\n"),
         expectCommand("A2 LOGOUT"), reply("A2 OK bye\r\n")]
       withServer(script, port):
-        let client = constructor(Loopback, port)
+        let client = constructor(Loopback, port, limits = incoming)
         defer: runClientCall(client.close())
         runClientCall(client.connect())
+        withServer(literalScript("4") & @[expectDisconnect()], otherPort):
+          let other = constructor(Loopback, otherPort, limits = small)
+          defer: runClientCall(other.close())
+          runClientCall(other.connect())
+          expect MessageTooLargeError:
+            discard runClientCall(other.uidFetch("42", "(BODY.PEEK[])"))
         let response = runClientCall(client.uidFetch("42", "(BODY.PEEK[])"))
         check response.untagged == @["1 FETCH (BODY[] {" & $MiB & "}\r\n" & repeat('x', MiB) & ")"]
 
@@ -192,9 +201,15 @@ template messageTests(label, constructor: untyped) =
       let script = messageScript("." & body & "\r\n.\r\n") &
         @[expectCommand("QUIT"), reply("+OK bye\r\n")]
       withServer(script, port):
-        let client = constructor(Loopback, port)
+        let client = constructor(Loopback, port, limits = incoming)
         defer: runClientCall(client.close())
         runClientCall(client.connect())
+        withServer(messageScript("abcd\r\n") & @[expectDisconnect()], otherPort):
+          let other = constructor(Loopback, otherPort, limits = small)
+          defer: runClientCall(other.close())
+          runClientCall(other.connect())
+          expect MessageTooLargeError:
+            discard runClientCall(other.retr(1))
         let message = runClientCall(client.retr(1))
         check message.len == MiB
         check message == body

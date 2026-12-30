@@ -1,7 +1,7 @@
 # Package
 version       = "0.1.0"
 author        = "akvilary"
-description   = "IMAP and POP3 client library for Nim"
+description   = "Synchronous and asynchronous IMAP, POP3 and SMTP clients for Nim"
 license       = "MIT"
 srcDir        = "src"
 
