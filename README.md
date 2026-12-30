@@ -541,6 +541,11 @@ IMAP capabilities: @["IMAP4rev1"]
 POP3 greeting: ready
 ```
 
-## License
+## Attribution and license
 
-MIT
+`nim-mail` began as a fork of [akvilary/mailclient](https://github.com/akvilary/mailclient),
+an IMAP and POP3 client library for Nim written by [Andrey Smirnov](https://github.com/akvilary)
+and released under the MIT License. We built `nim-mail` as a new, standalone
+library on top of that codebase.
+
+`nim-mail` is also released under the MIT License.
