@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Category 10 — SMTP envelope and recipients
+
+- Added `beginEnvelope` for both clients with separate message bytes,
+  return path (including the null path) and explicit recipients.
+- Preserved ordered RCPT replies and enhanced codes, classified temporary
+  and permanent refusals and limited pending transfers to accepted recipients.
+- Added a loopback example and command-order tests covering mixed replies,
+  sender and recipient refusals, invalid paths and session shutdown.
+
 ### Category 09 — SMTP TLS and authentication
 
 - Added implicit TLS and mandatory STARTTLS for both SMTP clients with

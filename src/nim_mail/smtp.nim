@@ -1,5 +1,5 @@
-## SMTP greeting, extension discovery, verified TLS and authentication.
-import std/[asyncdispatch, asyncnet, base64, net, strutils]
+## SMTP greeting, extension discovery, verified TLS authentication and envelope negotiation.
+import std/[asyncdispatch, asyncnet, base64, net, options, strutils]
 import ./types, ./private/transport
 export types
 
@@ -9,6 +9,24 @@ type
     code*: int
     enhancedCode*: string ## Empty if absent.
     lines*: seq[string] ## One entry per line without status prefixes or CRLF.
+
+  SmtpRecipientStatus* = enum
+    rcptAccepted, rcptTemporaryFailure, rcptPermanentFailure
+
+  SmtpRecipient* = object
+    address*: string
+    reply*: SmtpReply
+    status*: SmtpRecipientStatus
+
+  SmtpTransfer* = object
+    ## Original message and only the addresses accepted for this transaction.
+    message*: string
+    recipients*: seq[string]
+
+  SmtpEnvelope* = object
+    senderReply*: SmtpReply
+    recipients*: seq[SmtpRecipient] ## In command order, only attempted addresses.
+    pending*: Option[SmtpTransfer] ## Eligibility for DATA, never proof of delivery.
 
   SmtpClientBase*[SocketType] = ref object
     stream: MailStream
@@ -183,6 +201,50 @@ proc authLogin*(client: SmtpClient | AsyncSmtpClient,
   runIo(client, stream.authStep("AUTH LOGIN", 334))
   runIo(client, stream.authStep(encode(username), 334))
   runIo(client, stream.authStep(encode(password), 235))
+
+proc validateMailbox(address: string) =
+  # Reserve two bytes of the 256-byte path for the angle brackets.
+  if address.len notin 1..254 or not address.allCharsInSet({'!'..'~'} - {'<', '>'}):
+    raise newException(ValueError, "invalid SMTP envelope address")
+
+proc envelopeCommand(stream: MailStream, line: string): Future[SmtpReply] {.async.} =
+  result = await stream.command(line)
+  if result.code div 100 == 3:
+    stream.close()
+    raise newException(SmtpError, "unexpected SMTP continuation during envelope")
+
+proc beginEnvelope*(client: SmtpClient | AsyncSmtpClient, message, returnPath: string,
+                    recipients: seq[string]): Future[SmtpEnvelope] {.multisync.} =
+  ## Issue MAIL FROM and one RCPT TO per address after EHLO. Use bare ASCII
+  ## addresses and an empty returnPath for <>. Validate before sending MAIL.
+  ## Message headers never determine routing. No DATA or message bytes are sent.
+  if returnPath.len > 0:
+    validateMailbox(returnPath)
+  if recipients.len == 0:
+    raise newException(ValueError, "SMTP requires at least one recipient")
+  for address in recipients:
+    validateMailbox(address)
+
+  let stream = client.stream
+  result.senderReply = runIo(client, stream.envelopeCommand("MAIL FROM:<" & returnPath & ">"))
+  if result.senderReply.code div 100 != 2:
+    return
+
+  var accepted: seq[string]
+  for address in recipients:
+    let reply = runIo(client, stream.envelopeCommand("RCPT TO:<" & address & ">"))
+    let status = case reply.code div 100
+      of 2: rcptAccepted
+      of 4: rcptTemporaryFailure
+      else: rcptPermanentFailure
+    result.recipients.add(SmtpRecipient(address: address, reply: reply, status: status))
+    if reply.code == 421:
+      # The server closed the transaction, including any earlier acceptances.
+      return
+    if status == rcptAccepted:
+      accepted.add(address)
+  if accepted.len > 0:
+    result.pending = some(SmtpTransfer(message: message, recipients: accepted))
 
 proc quit*(client: SmtpClient | AsyncSmtpClient): Future[SmtpReply] {.multisync.} =
   ## Send QUIT and close even if the final reply is incomplete.
