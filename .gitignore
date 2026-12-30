@@ -2,3 +2,4 @@
 nimcache/
 tests/test_pop3_parse
 tests/test_imap_parse
+/build/

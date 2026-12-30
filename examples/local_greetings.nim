@@ -1,0 +1,18 @@
+## Run with nim c -r -d:ssl --outdir:build examples/local_greetings.nim
+import std/asyncdispatch
+import nim_mail
+import ../tests/local_server
+
+withServer([reply("* OK [CAPABILITY IMAP4rev1] ready\r\n"),
+            expectCommand("A1 LOGOUT"), reply("* BYE\r\nA1 OK done\r\n")], port):
+  let client = newImapClient(Loopback, port)
+  defer: client.close()
+  client.connect()
+  echo "IMAP capabilities: ", client.capabilities
+
+withServer([reply("+O"), pauseMs(5), reply("K ready\r\n"),
+            expectCommand("QUIT"), reply("+OK bye\r\n")], port):
+  let client = newAsyncPop3Client(Loopback, port)
+  defer: waitFor client.close()
+  waitFor client.connect()
+  echo "POP3 greeting: ", client.greeting

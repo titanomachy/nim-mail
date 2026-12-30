@@ -8,6 +8,13 @@ srcDir        = "src"
 # Dependencies
 requires "nim >= 2.0.0"
 
-task test, "Run tests":
-  exec "nim c -r tests/test_pop3_parse.nim"
-  exec "nim c -r tests/test_imap_parse.nim"
+proc runSuite(name: string) =
+  exec "nim c -r -d:ssl --outdir:build tests/test_" & name & ".nim"
+
+task integration, "Run local IMAP and POP3 integration tests":
+  runSuite("local")
+
+task test, "Run parser and local integration tests":
+  runSuite("pop3_parse")
+  runSuite("imap_parse")
+  runSuite("local")

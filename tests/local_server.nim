@@ -1,0 +1,73 @@
+## One scripted loopback connection per test. The server runs independently
+## so blocking clients and async clients can use the same scripts.
+import std/[net, os]
+from std/nativesockets import selectRead
+
+const
+  Loopback* = "127.0.0.1"
+  TimeoutMs = 3000
+
+type
+  Action = enum sendBytes, readCommand, delay, disconnect
+  Step* = object
+    action: Action
+    data: string
+    milliseconds: Natural
+
+  Session = object
+    listener: Socket
+    script: seq[Step]
+    failure: string
+
+func reply*(data: string): Step =
+  ## Send one fragment verbatim, including any line endings.
+  Step(action: sendBytes, data: data)
+
+func expectCommand*(command: string): Step =
+  ## Match the entire command including its required CRLF.
+  Step(action: readCommand, data: command & "\r\n")
+
+func pauseMs*(milliseconds: Natural): Step =
+  Step(action: delay, milliseconds: milliseconds)
+
+func dropConnection*(): Step =
+  Step(action: disconnect)
+
+proc serve(session: ptr Session) {.thread.} =
+  try:
+    var pending = @[session.listener.getFd()]
+    if selectRead(pending, TimeoutMs) <= 0:
+      raise newException(IOError, "No local client connected")
+    var peer: Socket
+    session.listener.accept(peer)
+    defer: peer.close()
+    for index, step in session.script:
+      case step.action
+      of sendBytes: peer.send(step.data)
+      of delay: sleep(step.milliseconds)
+      of disconnect: return
+      of readCommand:
+        if peer.recv(step.data.len, TimeoutMs) != step.data:
+          raise newException(IOError, "Unexpected command at step " & $(index + 1))
+  except CatchableError as error:
+    session.failure = error.msg
+
+proc runServer(script: seq[Step], runClient: proc(port: Port)) =
+  var session = Session(listener: newSocket(), script: script)
+  defer: session.listener.close()
+  session.listener.bindAddr(Port(0), Loopback)
+  session.listener.listen()
+  let port = session.listener.getLocalAddr()[1]
+  # Keep the stack session alive until the worker has finished writing failure.
+  var worker: Thread[ptr Session]
+  createThread(worker, serve, addr session)
+  try:
+    runClient(port)
+  finally:
+    joinThread(worker)
+  if session.failure.len > 0:
+    raise newException(IOError, session.failure)
+
+template withServer*(script, port, body: untyped) =
+  ## Run a client against an ephemeral port and propagate script failures.
+  runServer(@(script), proc(port: Port) = body)

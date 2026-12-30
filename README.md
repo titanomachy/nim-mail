@@ -476,6 +476,31 @@ client.expunge()
 - No external dependencies
 - For SSL/TLS: compile with `-d:ssl` (requires OpenSSL)
 
+## Local testing
+
+Run these commands from the repository root with Nim 2 and OpenSSL installed.
+
+```sh
+nimble integration   # Local server and client tests
+nimble test          # Parser and integration tests
+```
+
+Both commands compile with `-d:ssl` and write binaries to `build/`. The tests
+use plaintext on loopback and need no mail account. They check split greetings
+and early disconnects with both synchronous and asynchronous clients.
+
+The [local greeting example](examples/local_greetings.nim) reads IMAP
+capabilities synchronously and a POP3 greeting asynchronously.
+
+```sh
+nim c -r -d:ssl --outdir:build examples/local_greetings.nim
+```
+
+```text
+IMAP capabilities: @["IMAP4rev1"]
+POP3 greeting: ready
+```
+
 ## License
 
 MIT
