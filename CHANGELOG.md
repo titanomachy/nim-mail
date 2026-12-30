@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Category 11 — SMTP message transfer and uncertain outcomes
+
+- Both clients negotiate 8BITMIME and SMTPUTF8 before MAIL and reject
+  unsupported messages locally.
+- Added one-shot `sendData()` with CRLF normalization, dot-stuffing and
+  per-recipient outcomes that preserve earlier refusals.
+- Extended the loopback example and tests to check received bytes, DATA
+  refusals, private content handling and missing acknowledgments without retries.
+
 ### Category 10 — SMTP envelope and recipients
 
 - Added `beginEnvelope` for both clients with separate message bytes,

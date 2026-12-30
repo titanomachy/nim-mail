@@ -10,6 +10,101 @@ template run(call: untyped): untyped =
 
 template smtpTests(label, constructor: untyped) =
   suite label:
+    test "reject oversized input, binary data and overlong lines before MAIL":
+      withServer([reply("220 ready\r\n"), expectCommand("EHLO local"),
+                  reply("250 ok\r\n"), expectCommand("QUIT"), reply("221 bye\r\n")], port):
+        let client = constructor(Loopback, port, limits = MailLimits(maxMessageBytes: 1000))
+        defer: client.close()
+        discard run(client.connect())
+        discard run(client.ehlo("local"))
+        expect MessageTooLargeError:
+          discard run(client.beginEnvelope(repeat('x', 1001), "", @["a@example.org"]))
+        for message in ["secret\0", repeat('x', 999), "Subject: \xff\n\nsecret"]:
+          expect ValueError:
+            discard run(client.beginEnvelope(message, "", @["a@example.org"]))
+        discard run(client.quit())
+
+    test "missing extensions fail before MAIL without disclosing content":
+      withServer([reply("220 ready\r\n"), expectCommand("EHLO local"),
+                  reply("250 ok\r\n"), expectCommand("QUIT"), reply("221 bye\r\n")], port):
+        let client = constructor(Loopback, port)
+        defer: client.close()
+        discard run(client.connect())
+        discard run(client.ehlo("local"))
+        for message in ["Subject: privé\n\nsecret", "Subject: secret\n\ncafé"]:
+          expect SmtpError:
+            try: discard run(client.beginEnvelope(message, "", @["a@example.org"]))
+            except SmtpError as error:
+              check "secret" notin error.msg
+              raise
+        expect SmtpError:
+          discard run(client.beginEnvelope("secret", "é@example.org", @["a@example.org"]))
+        expect ValueError:
+          discard run(client.beginEnvelope("secret", "", @["\xff@example.org"]))
+        discard run(client.quit())
+
+    test "negotiate only required options and unstuff canonical DATA":
+      for (message, address, parameters, canonical) in [
+          ("Subject: café\n\nhello", "a", " SMTPUTF8", "Subject: café\r\n\r\nhello\r\n"),
+          ("café", "a", " BODY=8BITMIME", "café\r\n"),
+          (".\n..test\r.end\r\n\r\n", "é", " SMTPUTF8", ".\r\n..test\r\n.end\r\n\r\n"),
+          ("Subject: x\n\ncafé", "é", " BODY=8BITMIME SMTPUTF8", "Subject: x\r\n\r\ncafé\r\n"),
+          ("", "a", "", "")]:
+        withServer([reply("220 ready\r\n"), expectCommand("EHLO local"),
+                    reply("250-host\r\n250-8bitmime\r\n250 smtputf8\r\n"),
+                    expectCommand("MAIL FROM:<>" & parameters), reply("250 ok\r\n"),
+                    expectCommand("RCPT TO:<" & address & "@example.org>"), reply("250 ok\r\n"),
+                    expectCommand("DATA"), reply("354 go\r\n"), expectData(canonical),
+                    reply("250 2.0.0 queued\r\n"), expectCommand("QUIT"), reply("221 bye\r\n")], port):
+          let client = constructor(Loopback, port)
+          defer: client.close()
+          discard run(client.connect())
+          discard run(client.ehlo("local"))
+          discard run(client.beginEnvelope(message, "", @[address & "@example.org"]))
+          let delivery = run(client.sendData())
+          check delivery.reply.get.enhancedCode == "2.0.0"
+          check delivery.recipients[0].outcome == deliveryAccepted
+          expect SmtpError:
+            discard run(client.sendData())
+          discard run(client.quit())
+
+    test "DATA refusal or lost acknowledgment preserves earlier RCPT refusals":
+      for ending in ["before", "after", "accepted", "drop", "timeout", "malformed"]:
+        var script = @[reply("220 ready\r\n"), expectCommand("EHLO local"),
+          reply("250 ok\r\n"), expectCommand("MAIL FROM:<>"), reply("250 ok\r\n"),
+          expectCommand("RCPT TO:<a@example.org>"), reply("250 ok\r\n"),
+          expectCommand("RCPT TO:<b@example.org>"), reply("550 denied\r\n"),
+          expectCommand("DATA")]
+        if ending != "before":
+          script.add([reply("354 go\r\n"), expectData("secret\r\n")])
+        case ending
+        of "accepted": script.add([reply("250 queued\r\n"), expectCommand("QUIT"), reply("221 bye\r\n")])
+        of "drop": script.add(dropConnection())
+        of "timeout": script.add([pauseMs(300), expectDisconnect()])
+        of "malformed": script.add([reply("bad secret\r\n"), expectDisconnect()])
+        else: script.add([reply("451 secret\r\n"), expectCommand("QUIT"), reply("221 bye\r\n")])
+        withServer(script, port):
+          let client = constructor(Loopback, port, limits = MailLimits(readTimeoutMs: 150))
+          defer: client.close()
+          discard run(client.connect())
+          discard run(client.ehlo("local"))
+          discard run(client.beginEnvelope("secret", "", @["a@example.org", "b@example.org"]))
+          let delivery = run(client.sendData())
+          check delivery.recipients[1].recipient.reply.code == 550
+          check delivery.recipients[1].outcome == deliveryRefused
+          expect SmtpError:
+            discard run(client.sendData())
+          if ending == "accepted":
+            check delivery.recipients[0].outcome == deliveryAccepted
+            discard run(client.quit())
+          elif ending in ["before", "after"]:
+            check delivery.recipients[0].outcome == deliveryRefused
+            check delivery.reply.get.code == 451
+            discard run(client.quit())
+          else:
+            check delivery.recipients[0].outcome == deliveryUncertain
+            check delivery.reply.isNone
+
     test "validate the entire envelope before MAIL and stop on sender refusal":
       withServer([reply("220 ready\r\n"), expectCommand("EHLO local"),
                   reply("250 ok\r\n"), expectCommand("MAIL FROM:<bounce@example.org>"),

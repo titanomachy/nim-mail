@@ -1,5 +1,6 @@
-## SMTP greeting, extension discovery, verified TLS authentication and envelope negotiation.
+## SMTP greeting, extension discovery, verified TLS authentication and message submission.
 import std/[asyncdispatch, asyncnet, base64, net, options, strutils]
+from std/unicode import validateUtf8
 import ./types, ./private/transport
 export types
 
@@ -28,8 +29,17 @@ type
     recipients*: seq[SmtpRecipient] ## In command order, only attempted addresses.
     pending*: Option[SmtpTransfer] ## Eligibility for DATA, never proof of delivery.
 
+  SmtpOutcome* = enum
+    deliveryAccepted, deliveryRefused, deliveryUncertain
+
+  SmtpDelivery* = object
+    ## DATA refusal or final reply. Absent when acceptance is uncertain.
+    reply*: Option[SmtpReply]
+    recipients*: seq[tuple[recipient: SmtpRecipient, outcome: SmtpOutcome]]
+
   SmtpClientBase*[SocketType] = ref object
     stream: MailStream
+    transaction: SmtpEnvelope
     host*: string
     port*: Port
     limits*: MailLimits
@@ -58,6 +68,7 @@ proc newAsyncSmtpClient*(host: string, port = Port(25), limits = MailLimits(),
 proc close*(client: SmtpClient | AsyncSmtpClient) =
   ## Release the socket locally without sending QUIT.
   client.stream.close()
+  client.transaction = SmtpEnvelope()
   client.capabilities.setLen(0)
 
 proc enhancedPrefix(text: string, code: int): string =
@@ -117,6 +128,7 @@ proc validateIdentity(identity: string) =
 proc ehlo*(client: SmtpClient | AsyncSmtpClient, identity: string): Future[SmtpReply] {.multisync.} =
   ## Supply the client's domain or address literal. Only 250 populates capabilities.
   validateIdentity(identity)
+  client.transaction = SmtpEnvelope()
   client.capabilities.setLen(0)
   result = runIo(client, client.stream.command("EHLO " & identity))
   if result.code == 250:
@@ -204,8 +216,39 @@ proc authLogin*(client: SmtpClient | AsyncSmtpClient,
 
 proc validateMailbox(address: string) =
   # Reserve two bytes of the 256-byte path for the angle brackets.
-  if address.len notin 1..254 or not address.allCharsInSet({'!'..'~'} - {'<', '>'}):
+  if address.len notin 1..254 or validateUtf8(address) != -1 or
+      address.find({'\0'..' ', '\x7f', '<', '>'}) >= 0:
     raise newException(ValueError, "invalid SMTP envelope address")
+
+func hasHighBytes(value: string): bool =
+  value.find({'\x80'..'\xff'}) >= 0
+
+func canonicalMessage(message: string): string =
+  for line in message.splitLines():
+    # RFC 5321 allows 1000 bytes including CRLF, before dot-stuffing.
+    if line.len > 998:
+      raise newException(ValueError, "SMTP message line exceeds 998 bytes")
+    result.add(line)
+    result.add("\r\n")
+  # splitLines yields an empty final field after a trailing line break.
+  if message.len == 0 or message[^1] in {'\r', '\n'}:
+    result.setLen(result.len - 2)
+
+proc mailParameters(message: string, internationalPath: bool,
+                    capabilities: seq[string]): string =
+  let separator = message.find("\r\n\r\n")
+  let headers = if separator < 0: "" else: message[0..<separator]
+  let body = if separator < 0: message else: message[separator + 4..^1]
+  if validateUtf8(headers) != -1 or '\0' in message:
+    raise newException(ValueError, "invalid SMTP message")
+  if body.hasHighBytes:
+    if "8BITMIME" notin capabilities:
+      raise newException(SmtpError, "SMTP requires 8BITMIME")
+    result.add(" BODY=8BITMIME")
+  if internationalPath or headers.hasHighBytes:
+    if "SMTPUTF8" notin capabilities:
+      raise newException(SmtpError, "SMTP requires SMTPUTF8")
+    result.add(" SMTPUTF8")
 
 proc envelopeCommand(stream: MailStream, line: string): Future[SmtpReply] {.async.} =
   result = await stream.command(line)
@@ -215,18 +258,29 @@ proc envelopeCommand(stream: MailStream, line: string): Future[SmtpReply] {.asyn
 
 proc beginEnvelope*(client: SmtpClient | AsyncSmtpClient, message, returnPath: string,
                     recipients: seq[string]): Future[SmtpEnvelope] {.multisync.} =
-  ## Issue MAIL FROM and one RCPT TO per address after EHLO. Use bare ASCII
+  ## Issue MAIL FROM and one RCPT TO per address after EHLO. Use bare UTF-8
   ## addresses and an empty returnPath for <>. Validate before sending MAIL.
+  ## Non-ASCII paths or headers require SMTPUTF8 and 8-bit bodies require
+  ## 8BITMIME. Input without a blank separator is treated as body text.
   ## Message headers never determine routing. No DATA or message bytes are sent.
   if returnPath.len > 0:
     validateMailbox(returnPath)
   if recipients.len == 0:
     raise newException(ValueError, "SMTP requires at least one recipient")
+  var internationalPath = returnPath.hasHighBytes
   for address in recipients:
     validateMailbox(address)
+    internationalPath = internationalPath or address.hasHighBytes
 
   let stream = client.stream
-  result.senderReply = runIo(client, stream.envelopeCommand("MAIL FROM:<" & returnPath & ">"))
+  if not stream.isOpen:
+    raise newException(IncompleteResponseError, "mail connection closed")
+  if message.len > stream.limits.maxMessageBytes:
+    raise newException(MessageTooLargeError, "SMTP message exceeds configured limit")
+  let parameters = mailParameters(canonicalMessage(message),
+                                  internationalPath, client.capabilities)
+  client.transaction = SmtpEnvelope()
+  result.senderReply = runIo(client, stream.envelopeCommand("MAIL FROM:<" & returnPath & ">" & parameters))
   if result.senderReply.code div 100 != 2:
     return
 
@@ -245,6 +299,50 @@ proc beginEnvelope*(client: SmtpClient | AsyncSmtpClient, message, returnPath: s
       accepted.add(address)
   if accepted.len > 0:
     result.pending = some(SmtpTransfer(message: message, recipients: accepted))
+    client.transaction = result
+
+func dataFrame(message: string): string =
+  let canonical = canonicalMessage(message)
+  if canonical.startsWith("."):
+    result.add('.')
+  result.add(canonical.replace("\r\n.", "\r\n.."))
+  result.add(".\r\n")
+
+proc transfer(stream: MailStream, message: string): Future[Option[SmtpReply]] {.async.} =
+  let permission = await stream.command("DATA")
+  if permission.code div 100 in {4, 5}:
+    return some(permission)
+  if permission.code != 354:
+    stream.close()
+    raise newException(SmtpError, "unexpected SMTP DATA response")
+
+  # Once the terminator may have reached the server, retry risks duplicates.
+  try:
+    await stream.send(dataFrame(message))
+    let final = await stream.readReply()
+    if final.code == 421 or final.code div 100 == 3:
+      stream.close()
+    if final.code div 100 != 3:
+      return some(final)
+  except CatchableError:
+    stream.close()
+  return none(SmtpReply)
+
+proc sendData*(client: SmtpClient | AsyncSmtpClient): Future[SmtpDelivery] {.multisync.} =
+  ## Consume the current pending envelope exactly once. A positive final
+  ## reply means server acceptance. Never automatically retry an uncertain
+  ## transfer. Earlier RCPT refusals retain their original replies.
+  let envelope = move(client.transaction)
+  if envelope.pending.isNone:
+    raise newException(SmtpError, "no pending SMTP envelope")
+  result.reply = runIo(client, client.stream.transfer(envelope.pending.get.message))
+  let outcome =
+    if result.reply.isNone: deliveryUncertain
+    elif result.reply.get.code div 100 == 2: deliveryAccepted
+    else: deliveryRefused
+  for recipient in envelope.recipients:
+    result.recipients.add((recipient,
+      if recipient.status == rcptAccepted: outcome else: deliveryRefused))
 
 proc quit*(client: SmtpClient | AsyncSmtpClient): Future[SmtpReply] {.multisync.} =
   ## Send QUIT and close even if the final reply is incomplete.

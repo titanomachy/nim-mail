@@ -1,6 +1,6 @@
 # nim-mail
 
-Read mail over IMAP and POP3 and negotiate [SMTP envelopes](#smtp-envelopes).
+Read mail over IMAP and POP3 and send messages over [SMTP](#smtp-envelopes).
 Both synchronous and asynchronous APIs use only the Nim standard library.
 
 ## Installation
@@ -508,8 +508,7 @@ type
 ## SMTP Client
 
 Use `import nim_mail/smtp` or `import nim_mail`. SMTP supports extension
-discovery, authentication and envelope negotiation. Message transfer via
-`DATA` is still pending.
+discovery, authentication, envelope negotiation and message transfer.
 
 | Call | Result |
 | --- | --- |
@@ -519,6 +518,7 @@ discovery, authentication and envelope negotiation. Message transfer via
 | `connect("client.example")` | With `startTls = true`, performs EHLO, requires STARTTLS and repeats EHLO over verified TLS. |
 | `authPlain(user, password)` or `authLogin(user, password)` | Requires verified TLS and the selected mechanism in the latest EHLO. Returns on 235 and raises `AuthenticationError` on refusal. |
 | `beginEnvelope(message, returnPath, recipients)` | Returns an `SmtpEnvelope` with sender and recipient replies. |
+| `sendData()` | Returns an `SmtpDelivery` with the DATA reply and per-recipient outcomes. |
 | `quit()` | Final reply, normally 221. Closes the connection. |
 | `close()` | Immediate local cleanup for either client. |
 
@@ -562,19 +562,23 @@ build/smtp_auth smtp.example.com client.example.com alice plain
 
 After EHLO and any required sign-in, supply the composed message, return
 path and recipients separately. Only the envelope addresses determine
-routing. Use bare printable ASCII addresses without spaces or angle brackets
+routing. Use bare UTF-8 addresses without spaces or angle brackets
 (up to 254 bytes each). An empty return path sends `MAIL FROM:<>`.
 
 ```nim
 import std/options
 import nim_mail/smtp
 
-proc checkEnvelope(client: SmtpClient, message: string) =
+proc submit(client: SmtpClient, message: string) =
   let envelope = client.beginEnvelope(message, "", @["ada@example.org", "bob@example.org"])
   for recipient in envelope.recipients:
     echo recipient.address, " ", recipient.status, " ", recipient.reply.enhancedCode
   if envelope.pending.isSome:
-    echo "Eligible for DATA: ", envelope.pending.get().recipients.len
+    let delivery = client.sendData()
+    for entry in delivery.recipients:
+      echo entry.recipient.address, " ", entry.outcome
+    if delivery.reply.isNone:
+      echo "Check server acceptance before retrying."
 ```
 
 With an async client, use `await client.beginEnvelope(...)`. Check
@@ -585,6 +589,28 @@ recipient has a full `reply` and a status of `rcptAccepted` (2xx),
 `pending` holds the original message and accepted addresses only. It is
 empty if the sender or all recipients were refused, or if a 421 closed the
 session. No message bytes have been sent. QUIT abandons the transaction.
+
+Before MAIL, the client checks `maxMessageBytes` against the original input.
+Use lines of at most 998 bytes without NUL. Separate headers from the body
+with a blank line. Input without that separator counts as body text.
+Non-ASCII addresses or headers require `SMTPUTF8`. An 8-bit body requires
+`8BITMIME`. A missing extension raises `SmtpError` before transmission.
+
+Call `sendData()` once on the same client (async clients use
+`await client.sendData()`). After a 354 reply the client normalizes line
+endings to CRLF, escapes leading dots and sends one terminating dot line.
+Each entry retains its original `recipient.reply`. A refused RCPT stays
+refused regardless of the DATA result.
+
+| Outcome | Meaning |
+| --- | --- |
+| `deliveryAccepted` | The server accepted responsibility for the message. |
+| `deliveryRefused` | Check the RCPT reply or `delivery.reply` for the refusal. |
+| `deliveryUncertain` | The client closed without a reliable final reply. Check for acceptance before resending. |
+
+The client never retries automatically. A lost acknowledgment can mean
+the server already queued the message. Avoid logging reply text because
+servers can echo private data.
 
 Run the [mixed recipient example](examples/local_envelope.nim) on loopback.
 
@@ -632,7 +658,9 @@ CRLF between lines and excludes extra transparency dots and the final
 dot line.
 
 A timeout (`MailTimeoutError`), premature EOF (`IncompleteResponseError`),
-or size violation (`MessageTooLargeError`) closes the connection.
+or incoming size violation (`MessageTooLargeError`) closes the connection.
+SMTP rejects oversized input locally. After DATA permission, transport
+errors close the connection and return an uncertain outcome.
 Call `connect()` again to start a new session.
 
 Run the [local size checks](examples/local_limits.nim) or the

@@ -8,7 +8,7 @@ const
   TimeoutMs = 3000
 
 type
-  Action = enum sendBytes, readCommand, delay, disconnect, readEof, handshake, expectRejection
+  Action = enum sendBytes, readCommand, readData, delay, disconnect, readEof, handshake, expectRejection
   Step* = object
     action: Action
     data, key: string
@@ -26,6 +26,10 @@ func reply*(data: string): Step =
 func expectCommand*(command: string): Step =
   ## Match the entire command including its required CRLF.
   Step(action: readCommand, data: command & "\r\n")
+
+func expectData*(message: string): Step =
+  ## Compare the canonical message after undoing SMTP transparency.
+  Step(action: readData, data: message)
 
 func pauseMs*(milliseconds: Natural): Step =
   Step(action: delay, milliseconds: milliseconds)
@@ -75,6 +79,21 @@ proc serve(session: ptr Session) {.thread.} =
       of readEof:
         if peer.recv(1, step.milliseconds) != "":
           raise newException(IOError, "Expected client disconnect")
+      of readData:
+        var received, line: string
+        while true:
+          let octet = peer.recv(1, TimeoutMs)
+          if octet.len == 0 or line.len > 1000:
+            raise newException(IOError, "Incomplete or oversized DATA line")
+          line.add(octet)
+          if line.len < 2 or line[^2..^1] != "\r\n": continue
+          if line == ".\r\n": break
+          received.add(if line[0] == '.': line[1..^1] else: line)
+          if received.len > step.data.len:
+            raise newException(IOError, "Excess DATA")
+          line.setLen(0)
+        if received != step.data:
+          raise newException(IOError, "Unexpected DATA content")
       of readCommand:
         if peer.recv(step.data.len, TimeoutMs) != step.data:
           raise newException(IOError, "Unexpected command at step " & $(index + 1))
