@@ -5,21 +5,24 @@ import ../types
 
 type MailStream* = ref object
   socket: AsyncSocket
+  ready: bool
   limits*: MailLimits
   session: MailSession
   buffer: string
   offset: int
 
-proc newMailStream*(limits: MailLimits): MailStream =
+proc newMailStream*(limits: MailLimits, host: string): MailStream =
   let session = startSession(limits)
-  MailStream(session: session, limits: limits, socket: newAsyncSocket(buffered = false))
+  let domain = if ':' in host and host.isIpAddress: AF_INET6 else: AF_INET
+  MailStream(session: session, limits: limits,
+             socket: newAsyncSocket(domain, buffered = false))
 
 proc close*(stream: MailStream) =
   if stream != nil:
     stream.socket.close()
 
 proc isOpen*(stream: MailStream): bool =
-  stream != nil and not stream.socket.isClosed
+  stream != nil and stream.ready and not stream.socket.isClosed
 
 template timed(stream: MailStream, timeout: int, operation: untyped): untyped =
   try:
@@ -33,12 +36,57 @@ template timed(stream: MailStream, timeout: int, operation: untyped): untyped =
     stream.close()
     raise
 
-proc open*(stream: MailStream, host: string, port: Port) {.async.} =
-  timed(stream, stream.limits.connectTimeoutMs, stream.socket.connect(host, port))
+when defined(ssl) and not defined(nimDisableCertificateValidation):
+  import std/openssl
 
-when defined(ssl):
-  proc wrap*(stream: MailStream, context: SslContext) =
-    context.wrapSocket(stream.socket)
+  when not declared(X509_check_ip_asc):
+    proc X509_check_ip_asc(cert: PX509, address: cstring, flags: cuint): cint
+      {.cdecl, importc, dynlib: DLLUtilName.}
+
+  proc verifyIdentity(socket: AsyncSocket, host: string) =
+    # Older asyncnet versions only verify the chain. Require SANs even
+    # when the runtime also checks the certificate's common name.
+    const
+      NoPartialWildcards = 0x4.cuint
+      NeverCheckSubject = 0x20.cuint
+    let cert = SSL_get_peer_certificate(socket.sslHandle)
+    if cert == nil:
+      raise newException(MailTlsError, "Missing server certificate")
+    defer: X509_free(cert)
+    let matches =
+      if host.isIpAddress:
+        X509_check_ip_asc(cert, host.cstring, 0)
+      else:
+        X509_check_host(cert, host.cstring, host.len.cint,
+                        NoPartialWildcards or NeverCheckSubject, nil)
+    if matches != 1:
+      raise newException(MailTlsError, "Server certificate identity mismatch")
+
+proc open*(stream: MailStream, host: string, port: Port, useSsl: bool,
+           caFile: string) {.async.} =
+  if not useSsl:
+    timed(stream, stream.limits.connectTimeoutMs, stream.socket.connect(host, port))
+    stream.ready = true
+    return
+  when defined(ssl) and not defined(nimDisableCertificateValidation):
+    try:
+      if host.len == 0 or '\0' in host or '\0' in caFile:
+        raise newException(MailTlsError, "Invalid TLS host or CA path")
+      let context = newContext(verifyMode = CVerifyPeer, caFile = caFile)
+      defer: context.destroyContext()
+      context.wrapSocket(stream.socket)
+      # asyncnet.connect includes the handshake in the same timed wait.
+      timed(stream, stream.limits.connectTimeoutMs, stream.socket.connect(host, port))
+      verifyIdentity(stream.socket, host)
+      stream.ready = true
+    except MailTimeoutError:
+      raise
+    except CatchableError:
+      stream.close()
+      raise newException(MailTlsError, "Verified TLS connection failed")
+  else:
+    stream.close()
+    raise newException(MailTlsError, "Build lacks verified TLS support")
 
 proc send*(stream: MailStream, data: string) {.async.} =
   if not stream.isOpen:

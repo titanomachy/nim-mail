@@ -14,7 +14,7 @@ Or add to your `.nimble` file:
 requires "nim_mail"
 ```
 
-## Compilation with SSL
+## Verified implicit TLS
 
 To use SSL/TLS connections (POP3S on port 995, IMAPS on port 993), compile with the `-d:ssl` flag:
 
@@ -22,7 +22,24 @@ To use SSL/TLS connections (POP3S on port 995, IMAPS on port 993), compile with 
 nim c -d:ssl your_app.nim
 ```
 
-Without this flag, SSL-related parameters are ignored and only plain-text connections are available.
+Set `useSsl = true` and specify the TLS port. All four clients verify the
+certificate chain and require a matching DNS or IP subject alternative name.
+By default they use system trust roots. Pass `caFile` to use a PEM file
+instead for that connection. Setting `caFile` alone leaves TLS off.
+
+`connect()` raises `MailTlsError` if verification fails or the build lacks
+verified TLS support. It never retries in plaintext. TCP connection and TLS
+handshake share the connect and session deadlines. Expiry raises
+`MailTimeoutError`.
+
+The [verified greeting example](examples/verified_tls.nim) checks both
+protocols on one host without sending credentials. Omit the last argument
+to use system roots.
+
+```sh
+nim c -d:ssl --outdir:build examples/verified_tls.nim
+build/verified_tls mail.example.com /path/to/ca.pem
+```
 
 ## POP3 Client
 
@@ -32,9 +49,9 @@ POP3 (Post Office Protocol v3, [RFC 1939](https://www.rfc-editor.org/rfc/rfc1939
 
 ```nim
 import nim_mail
+import std/net
 
-# Create client (plain text, port 110)
-let client = newPop3Client("mail.example.com")
+let client = newPop3Client("mail.example.com", Port(995), useSsl = true)
 client.connect()
 
 # Authenticate
@@ -64,10 +81,10 @@ client.quit()
 
 ```nim
 import nim_mail
-import std/asyncdispatch
+import std/[asyncdispatch, net]
 
 proc main() {.async.} =
-  let client = newAsyncPop3Client("mail.example.com")
+  let client = newAsyncPop3Client("mail.example.com", Port(995), useSsl = true)
   await client.connect()
   await client.login("user@example.com", "password")
 
@@ -102,8 +119,8 @@ client.login("user@example.com", "password")
 
 | Proc | Description |
 |---|---|
-| `newPop3Client(host, port = Port(110), useSsl = false): Pop3Client` | Create synchronous POP3 client |
-| `newAsyncPop3Client(host, port = Port(110), useSsl = false): AsyncPop3Client` | Create asynchronous POP3 client |
+| `newPop3Client(host, port = Port(110), useSsl = false, limits = MailLimits(), caFile = ""): Pop3Client` | Create synchronous POP3 client |
+| `newAsyncPop3Client(host, port = Port(110), useSsl = false, limits = MailLimits(), caFile = ""): AsyncPop3Client` | Create asynchronous POP3 client |
 | `connect(client)` | Connect to server and read greeting |
 | `close(client)` | Gracefully disconnect (sends QUIT if connected) |
 
@@ -163,8 +180,9 @@ IMAP (Internet Message Access Protocol v4rev1, [RFC 3501](https://www.rfc-editor
 
 ```nim
 import nim_mail
+import std/net
 
-let client = newImapClient("imap.example.com")
+let client = newImapClient("imap.example.com", Port(993), useSsl = true)
 client.connect()
 client.login("user@example.com", "password")
 
@@ -206,10 +224,10 @@ client.logout()
 
 ```nim
 import nim_mail
-import std/asyncdispatch
+import std/[asyncdispatch, net]
 
 proc main() {.async.} =
-  let client = newAsyncImapClient("imap.example.com")
+  let client = newAsyncImapClient("imap.example.com", Port(993), useSsl = true)
   await client.connect()
   await client.login("user@example.com", "password")
 
@@ -244,8 +262,8 @@ client.login("user@example.com", "password")
 
 | Proc | Description |
 |---|---|
-| `newImapClient(host, port = Port(143), useSsl = false): ImapClient` | Create synchronous IMAP client |
-| `newAsyncImapClient(host, port = Port(143), useSsl = false): AsyncImapClient` | Create asynchronous IMAP client |
+| `newImapClient(host, port = Port(143), useSsl = false, limits = MailLimits(), caFile = ""): ImapClient` | Create synchronous IMAP client |
+| `newAsyncImapClient(host, port = Port(143), useSsl = false, limits = MailLimits(), caFile = ""): AsyncImapClient` | Create asynchronous IMAP client |
 | `connect(client)` | Connect to server, read greeting, extract capabilities |
 | `close(client)` | Gracefully disconnect (sends LOGOUT if connected) |
 
@@ -525,9 +543,11 @@ nimble integration   # Local server and client tests
 nimble test          # Parser, limits and integration tests
 ```
 
-Both commands compile with `-d:ssl` and write binaries to `build/`. The tests
-use plaintext on loopback and need no mail account. They check split greetings,
-disconnects, deadlines and message size boundaries with both synchronous and asynchronous clients.
+Both commands write binaries to `build/`. Loopback tests use the OpenSSL
+CLI to generate temporary certificates and need no mail account. They cover
+TLS trust and identity, split greetings, disconnects, deadlines and message
+size boundaries for both APIs. Separate builds check that clients refuse
+requested TLS without `-d:ssl` or with `-d:nimDisableCertificateValidation`.
 
 The [local greeting example](examples/local_greetings.nim) reads IMAP
 capabilities synchronously and a POP3 greeting asynchronously.

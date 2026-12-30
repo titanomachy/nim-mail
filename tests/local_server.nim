@@ -8,10 +8,10 @@ const
   TimeoutMs = 3000
 
 type
-  Action = enum sendBytes, readCommand, delay, disconnect, readEof
+  Action = enum sendBytes, readCommand, delay, disconnect, readEof, handshake, expectRejection
   Step* = object
     action: Action
-    data: string
+    data, key: string
     milliseconds: Natural
 
   Session = object
@@ -36,6 +36,13 @@ func dropConnection*(): Step =
 func expectDisconnect*(withinMs: Positive = TimeoutMs): Step =
   Step(action: readEof, milliseconds: withinMs)
 
+when defined(ssl):
+  func startTls*(cert, key: string): Step =
+    Step(action: handshake, data: cert, key: key)
+
+  func rejectTls*(cert, key: string): Step =
+    Step(action: expectRejection, data: cert, key: key)
+
 proc serve(session: ptr Session) {.thread.} =
   try:
     var pending = @[session.listener.getFd()]
@@ -46,6 +53,22 @@ proc serve(session: ptr Session) {.thread.} =
     defer: peer.close()
     for index, step in session.script:
       case step.action
+      of handshake, expectRejection:
+        when defined(ssl):
+          let context = newContext(verifyMode = CVerifyNone, certFile = step.data,
+                                   keyFile = step.key)
+          defer: context.destroyContext()
+          try:
+            context.wrapConnectedSocket(peer, handshakeAsServer)
+            if step.action == expectRejection:
+              if peer.recv(1, TimeoutMs).len > 0:
+                raise newException(IOError, "Received data after TLS rejection")
+              return
+          except SslError, OSError:
+            if step.action == expectRejection: return
+            raise
+        else:
+          raise newException(IOError, "TLS server requires -d:ssl")
       of sendBytes: peer.send(step.data)
       of delay: sleep(step.milliseconds)
       of disconnect: return

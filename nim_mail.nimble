@@ -11,11 +11,17 @@ requires "nim >= 2.0.0"
 proc runSuite(name: string) =
   exec "nim c -r -d:ssl --outdir:build tests/test_" & name & ".nim"
 
-task integration, "Run local IMAP and POP3 integration tests":
+proc runIntegration() =
   runSuite("local")
+  runSuite("tls")
+  exec "nim c -r --outdir:build tests/test_tls.nim"
+  exec "nim c -r -d:ssl -d:nimDisableCertificateValidation --outdir:build tests/test_tls.nim"
+
+task integration, "Run local IMAP and POP3 integration tests":
+  runIntegration()
 
 task test, "Run parser, limits and local integration tests":
   runSuite("pop3_parse")
   runSuite("imap_parse")
   runSuite("limits")
-  runSuite("local")
+  runIntegration()

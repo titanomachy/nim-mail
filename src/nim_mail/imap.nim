@@ -11,8 +11,7 @@ type
     limits*: MailLimits
     tagCounter: int
     capabilities*: seq[string]
-    when defined(ssl):
-      sslContext: SslContext
+    caFile*: string
 
   ImapClient* = ImapClientBase[Socket]
   AsyncImapClient* = ImapClientBase[AsyncSocket]
@@ -56,20 +55,20 @@ type
 # ---------------------------------------------------------------------------
 
 proc newImapClient*(host: string, port = Port(143),
-                    useSsl = false, limits = MailLimits()): ImapClient =
+                    useSsl = false, limits = MailLimits(), caFile = ""): ImapClient =
+  ## With useSsl, connect verifies the host using system roots or the
+  ## supplied PEM CA file. TLS requires -d:ssl.
   limits.validate()
-  result = ImapClient(host: host, port: port, useSsl: useSsl, limits: limits)
-  when defined(ssl):
-    if useSsl:
-      result.sslContext = newContext(verifyMode = CVerifyNone)
+  result = ImapClient(host: host, port: port, useSsl: useSsl,
+                      limits: limits, caFile: caFile)
 
 proc newAsyncImapClient*(host: string, port = Port(143),
-                         useSsl = false, limits = MailLimits()): AsyncImapClient =
+                         useSsl = false, limits = MailLimits(), caFile = ""): AsyncImapClient =
+  ## With useSsl, connect verifies the host using system roots or the
+  ## supplied PEM CA file. TLS requires -d:ssl.
   limits.validate()
-  result = AsyncImapClient(host: host, port: port, useSsl: useSsl, limits: limits)
-  when defined(ssl):
-    if useSsl:
-      result.sslContext = newContext(verifyMode = CVerifyNone)
+  result = AsyncImapClient(host: host, port: port, useSsl: useSsl,
+                           limits: limits, caFile: caFile)
 
 # ---------------------------------------------------------------------------
 # Tag generation
@@ -317,11 +316,8 @@ template runIo(client: ImapClient | AsyncImapClient, operation: untyped): untype
 proc connect*(client: ImapClient | AsyncImapClient) {.multisync.} =
   ## Start a fresh session deadline before connecting and reading the greeting.
   client.stream.close()
-  client.stream = newMailStream(client.limits)
-  when defined(ssl):
-    if client.useSsl:
-      client.stream.wrap(client.sslContext)
-  runIo(client, client.stream.open(client.host, client.port))
+  client.stream = newMailStream(client.limits, client.host)
+  runIo(client, client.stream.open(client.host, client.port, client.useSsl, client.caFile))
   let greeting = runIo(client, client.stream.readLine())
   if not greeting.startsWith("* "):
     client.stream.close()

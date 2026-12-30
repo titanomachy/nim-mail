@@ -10,8 +10,7 @@ type
     useSsl*: bool
     limits*: MailLimits
     greeting*: string
-    when defined(ssl):
-      sslContext: SslContext
+    caFile*: string
 
   Pop3Client* = Pop3ClientBase[Socket]
   AsyncPop3Client* = Pop3ClientBase[AsyncSocket]
@@ -37,20 +36,20 @@ type
 # ---------------------------------------------------------------------------
 
 proc newPop3Client*(host: string, port = Port(110),
-                    useSsl = false, limits = MailLimits()): Pop3Client =
+                    useSsl = false, limits = MailLimits(), caFile = ""): Pop3Client =
+  ## With useSsl, connect verifies the host using system roots or the
+  ## supplied PEM CA file. TLS requires -d:ssl.
   limits.validate()
-  result = Pop3Client(host: host, port: port, useSsl: useSsl, limits: limits)
-  when defined(ssl):
-    if useSsl:
-      result.sslContext = newContext(verifyMode = CVerifyNone)
+  result = Pop3Client(host: host, port: port, useSsl: useSsl,
+                      limits: limits, caFile: caFile)
 
 proc newAsyncPop3Client*(host: string, port = Port(110),
-                         useSsl = false, limits = MailLimits()): AsyncPop3Client =
+                         useSsl = false, limits = MailLimits(), caFile = ""): AsyncPop3Client =
+  ## With useSsl, connect verifies the host using system roots or the
+  ## supplied PEM CA file. TLS requires -d:ssl.
   limits.validate()
-  result = AsyncPop3Client(host: host, port: port, useSsl: useSsl, limits: limits)
-  when defined(ssl):
-    if useSsl:
-      result.sslContext = newContext(verifyMode = CVerifyNone)
+  result = AsyncPop3Client(host: host, port: port, useSsl: useSsl,
+                           limits: limits, caFile: caFile)
 
 # ---------------------------------------------------------------------------
 # Parsing (pure functions — no I/O)
@@ -119,11 +118,8 @@ template runIo(client: Pop3Client | AsyncPop3Client, operation: untyped): untype
 proc connect*(client: Pop3Client | AsyncPop3Client) {.multisync.} =
   ## Start a fresh session deadline before connecting and reading the greeting.
   client.stream.close()
-  client.stream = newMailStream(client.limits)
-  when defined(ssl):
-    if client.useSsl:
-      client.stream.wrap(client.sslContext)
-  runIo(client, client.stream.open(client.host, client.port))
+  client.stream = newMailStream(client.limits, client.host)
+  runIo(client, client.stream.open(client.host, client.port, client.useSsl, client.caFile))
   let line = runIo(client, client.stream.readLine())
   let resp = parseResponse(line)
   if not resp.ok:

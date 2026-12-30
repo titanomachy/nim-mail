@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Category 04 — Verified implicit TLS for IMAP and POP3
+
+- Both APIs check certificate chains and DNS or IP subject alternative names
+  using system roots or a per-connection PEM `caFile`.
+- Included the handshake in the connection and session deadlines. Requested
+  TLS fails before authentication when verification is unavailable or fails.
+- Added local certificate and trust isolation tests, builds without verified
+  TLS support and a credential-free greeting example.
+
 ### Category 03 — Bounded IMAP and POP3 connections
 
 - Enforced connection, greeting, read, write and session timeouts for both
