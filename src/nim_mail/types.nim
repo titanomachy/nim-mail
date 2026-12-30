@@ -16,6 +16,7 @@ type
   MailTlsError* = object of MailError
   MessageTooLargeError* = object of MailError
   IncompleteResponseError* = object of MailError
+  SmtpError* = object of MailError
   Pop3Error* = object of MailError
   ImapError* = object of MailError
   AuthenticationError* = object of MailError

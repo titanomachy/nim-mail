@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Category 08 — SMTP module and server replies
+
+- Added standalone and umbrella imports for blocking and async SMTP clients
+  using shared mail deadlines and errors without new dependencies.
+- Added plaintext greetings, EHLO capability discovery and QUIT with
+  structured single-line and multiline replies, including enhanced codes.
+- Added a loopback example and tests for split replies, refusals, malformed
+  or conflicting codes, interrupted replies and read timeouts.
+
 ### Category 07 — Read-only IMAP synchronization
 
 - Added synchronous and asynchronous `examineUids` and `uidSource` to list

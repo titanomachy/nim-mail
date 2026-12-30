@@ -12,12 +12,13 @@ proc runSuite(name: string) =
   exec "nim c -r -d:ssl --outdir:build tests/test_" & name & ".nim"
 
 proc runIntegration() =
+  runSuite("smtp")
   runSuite("local")
   runSuite("tls")
   exec "nim c -r --outdir:build tests/test_tls.nim"
   exec "nim c -r -d:ssl -d:nimDisableCertificateValidation --outdir:build tests/test_tls.nim"
 
-task integration, "Run local IMAP and POP3 integration tests":
+task integration, "Run local IMAP, POP3 and SMTP integration tests":
   runIntegration()
 
 task test, "Run parser, limits and local integration tests":

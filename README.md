@@ -1,6 +1,7 @@
 # nim-mail
 
-IMAP and POP3 client library for Nim. Supports both synchronous and asynchronous APIs via `{.multisync.}`. No external dependencies — stdlib only.
+Read mail over IMAP and POP3 and inspect [SMTP capabilities](#smtp-client).
+Both synchronous and asynchronous APIs use only the Nim standard library.
 
 ## Installation
 
@@ -22,7 +23,7 @@ All sign-in methods require verified TLS. Compile with OpenSSL support.
 nim c -d:ssl your_app.nim
 ```
 
-Choose one mode for either synchronous or asynchronous clients.
+Choose one mode for synchronous or asynchronous IMAP and POP3 clients.
 
 | Mode | Constructor option | IMAP | POP3 |
 | --- | --- | --- | --- |
@@ -504,9 +505,41 @@ type
 
 ---
 
+## SMTP Client
+
+Use `import nim_mail/smtp` or `import nim_mail`. SMTP currently supports
+plaintext discovery only. It cannot authenticate or send mail.
+
+| Call | Result |
+| --- | --- |
+| `newSmtpClient(host)` or `newAsyncSmtpClient(host)` | Client on port 25 by default. Both accept `port` and `limits`. |
+| `connect()` | Greeting. Continue only on 220. |
+| `ehlo("client.example")` | On 250, `client.capabilities` lists uppercase extension names with their parameters. |
+| `quit()` | Final reply, normally 221. Closes the connection. |
+| `close()` | Immediate local cleanup for either client. |
+
+For async clients, await `connect`, `ehlo` and `quit`. Each returns a
+`SmtpReply` with integer `code`, optional `enhancedCode` (empty when absent)
+and text `lines` without status prefixes. Inspect 4xx and 5xx replies directly.
+Malformed or conflicting codes raise `SmtpError`. A truncated reply raises
+`IncompleteResponseError`.
+
+Run the [loopback example](examples/local_smtp.nim) without a mail account.
+
+```sh
+nim c -r --outdir:build examples/local_smtp.nim
+```
+
+```text
+Greeting: 220
+SIZE 2048
+8BITMIME
+QUIT: 221 2.0.0
+```
+
 ## Session limits
 
-All four clients start a monotonic session deadline in `connect()`. The
+All clients start a monotonic session deadline in `connect()`. The
 connection wait uses `connectTimeoutMs`. Each subsequent socket read or
 write, including the greeting, uses `readTimeoutMs`. Progress never extends
 the session. The system DNS resolver can block before socket polling begins.
@@ -565,6 +598,7 @@ IOError
   └── MailError
         ├── Pop3Error
         ├── ImapError
+        ├── SmtpError
         ├── AuthenticationError
         ├── MailTlsError
         ├── MailTimeoutError
