@@ -8,6 +8,7 @@ type
     host*: string
     port*: Port
     useSsl*: bool
+    limits*: MailLimits
     connected: bool
     tagCounter: int
     capabilities*: seq[string]
@@ -56,15 +57,17 @@ type
 # ---------------------------------------------------------------------------
 
 proc newImapClient*(host: string, port = Port(143),
-                    useSsl = false): ImapClient =
-  result = ImapClient(host: host, port: port, useSsl: useSsl)
+                    useSsl = false, limits = MailLimits()): ImapClient =
+  limits.validate()
+  result = ImapClient(host: host, port: port, useSsl: useSsl, limits: limits)
   when defined(ssl):
     if useSsl:
       result.sslContext = newContext(verifyMode = CVerifyNone)
 
 proc newAsyncImapClient*(host: string, port = Port(143),
-                         useSsl = false): AsyncImapClient =
-  result = AsyncImapClient(host: host, port: port, useSsl: useSsl)
+                         useSsl = false, limits = MailLimits()): AsyncImapClient =
+  limits.validate()
+  result = AsyncImapClient(host: host, port: port, useSsl: useSsl, limits: limits)
   when defined(ssl):
     if useSsl:
       result.sslContext = newContext(verifyMode = CVerifyNone)

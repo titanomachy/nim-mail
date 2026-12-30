@@ -399,9 +399,37 @@ type
 
 ---
 
+## Session limits
+
+All four client constructors accept an optional `limits` argument. They validate
+and store the settings. **IMAP and POP3 socket operations do not yet enforce
+these limits.**
+
+```nim
+import nim_mail
+
+let limits = MailLimits(readTimeoutMs: 3_000)
+let client = newAsyncPop3Client("pop.example.com", limits = limits)
+```
+
+By default, connection and read waits each have 5 seconds, a session has
+15 seconds, and a message may contain up to 1 MiB. Constructors raise
+`ValueError` for nonpositive limits or timeouts over 2,147,483,647 ms.
+
+Call `startSession(limits)` once and reuse the result. Before each wait,
+`session.waitMs(limits.readTimeoutMs)` caps the requested timeout at the
+remaining whole milliseconds on a monotonic clock. It raises
+`MailTimeoutError` when less than 1 ms remains.
+
+Run the [simulated reads](examples/session_limits.nim) without a mail server.
+
+```sh
+nim c -r --outdir:build examples/session_limits.nim
+```
+
 ## Error Handling
 
-All errors are exceptions inheriting from `IOError`:
+Catch specific mail errors before the shared `MailError` base class.
 
 ```nim
 try:
@@ -424,7 +452,11 @@ IOError
   └── MailError
         ├── Pop3Error
         ├── ImapError
-        └── AuthenticationError
+        ├── AuthenticationError
+        ├── MailTlsError
+        ├── MailTimeoutError
+        ├── MessageTooLargeError
+        └── IncompleteResponseError
 ```
 
 ## Common Patterns
@@ -482,7 +514,7 @@ Run these commands from the repository root with Nim 2 and OpenSSL installed.
 
 ```sh
 nimble integration   # Local server and client tests
-nimble test          # Parser and integration tests
+nimble test          # Parser, limits and integration tests
 ```
 
 Both commands compile with `-d:ssl` and write binaries to `build/`. The tests

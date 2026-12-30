@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Category 02 — Configurable limits and typed errors
+
+- Added optional connection, read, session and message limits to all four
+  constructors while preserving existing calls.
+- Added monotonic session timing and a simulated read example. Socket
+  enforcement remains pending.
+- Added TLS, timeout, message size and incomplete response errors alongside
+  `AuthenticationError` under `MailError`.
+- Included boundary, repeated read and exception hierarchy tests in `nimble test`.
+
 ### Category 01 — Local test servers and parser baseline
 
 - Confirmed the baseline on Linux with Nim 2.4.4 and `-d:ssl`. All 27 IMAP

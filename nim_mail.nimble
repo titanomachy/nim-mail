@@ -14,7 +14,8 @@ proc runSuite(name: string) =
 task integration, "Run local IMAP and POP3 integration tests":
   runSuite("local")
 
-task test, "Run parser and local integration tests":
+task test, "Run parser, limits and local integration tests":
   runSuite("pop3_parse")
   runSuite("imap_parse")
+  runSuite("limits")
   runSuite("local")

@@ -8,6 +8,7 @@ type
     host*: string
     port*: Port
     useSsl*: bool
+    limits*: MailLimits
     connected: bool
     greeting*: string
     when defined(ssl):
@@ -37,15 +38,17 @@ type
 # ---------------------------------------------------------------------------
 
 proc newPop3Client*(host: string, port = Port(110),
-                    useSsl = false): Pop3Client =
-  result = Pop3Client(host: host, port: port, useSsl: useSsl)
+                    useSsl = false, limits = MailLimits()): Pop3Client =
+  limits.validate()
+  result = Pop3Client(host: host, port: port, useSsl: useSsl, limits: limits)
   when defined(ssl):
     if useSsl:
       result.sslContext = newContext(verifyMode = CVerifyNone)
 
 proc newAsyncPop3Client*(host: string, port = Port(110),
-                         useSsl = false): AsyncPop3Client =
-  result = AsyncPop3Client(host: host, port: port, useSsl: useSsl)
+                         useSsl = false, limits = MailLimits()): AsyncPop3Client =
+  limits.validate()
+  result = AsyncPop3Client(host: host, port: port, useSsl: useSsl, limits: limits)
   when defined(ssl):
     if useSsl:
       result.sslContext = newContext(verifyMode = CVerifyNone)
