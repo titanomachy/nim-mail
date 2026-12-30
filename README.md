@@ -633,6 +633,37 @@ SIZE 2048
 QUIT: 221 2.0.0
 ```
 
+## Optional MIME example
+
+The [loopback example](examples/local_mime.nim) fetches a message by IMAP
+UID and decodes its quoted-printable text with `openparser/mime`. It adds a
+line containing just a dot and a binary attachment, then sends the multipart
+message to a local SMTP server. The server removes SMTP dot-stuffing before
+the example parses the received bytes.
+
+With Nim 2.2.10 or newer, run the example and optional tests from the
+repository root. These commands use OpenParser 0.4.12 from a local checkout
+and disable SIMD so no extra Nimble packages are needed.
+
+```sh
+git clone https://github.com/openpeeps/openparser build/openparser
+git -C build/openparser checkout ae3cd9685bdf436687732b9d2be1afa400d54ba4
+nim c -r --outdir:build --path:build/openparser/src -d:openparserMimeNoSimd examples/local_mime.nim
+nim c -r --outdir:build --path:build/openparser/src -d:openparserMimeNoSimd tests/test_mime.nim
+```
+
+The example prints the decoded text and attachment size.
+
+```text
+Café
+.
+End
+sample.bin (5 bytes)
+```
+
+The optional tests compare the text and attachment bytes for both client
+APIs. The transport modules and `nimble test` require no OpenParser checkout.
+
 ## Session limits
 
 All clients start a monotonic session deadline in `connect()`. The
@@ -761,6 +792,9 @@ Run these commands from the repository root with Nim 2 and OpenSSL installed.
 nimble integration   # Local server and client tests
 nimble test          # Parser, limits and integration tests
 ```
+
+`nimble test` also builds and runs separate import checks for `nim_mail`,
+`nim_mail/imap`, `nim_mail/pop3` and `nim_mail/smtp` with `--noNimblePath`.
 
 Both commands write binaries to `build/`. Loopback tests use the OpenSSL
 CLI to generate temporary certificates and need no mail account. They cover

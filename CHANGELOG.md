@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Category 12 — Optional MIME reading and composition
+
+- Added an OpenParser example that decodes an IMAP message and sends UTF-8
+  text, a standalone dot line and a binary attachment over local SMTP.
+- Added optional blocking and async tests that parse the captured DATA bytes
+  and check the decoded text and attachment.
+- Added independent import tests for the package and each protocol with
+  Nimble package lookup disabled.
+
 ### Category 11 — SMTP message transfer and uncertain outcomes
 
 - Both clients negotiate 8BITMIME and SMTPUTF8 before MAIL and reject

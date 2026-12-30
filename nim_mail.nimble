@@ -22,6 +22,8 @@ task integration, "Run local IMAP, POP3 and SMTP integration tests":
   runIntegration()
 
 task test, "Run parser, limits and local integration tests":
+  for entry in ["", "-d:imapOnly", "-d:pop3Only", "-d:smtpOnly"]:
+    exec "nim c -r --noNimblePath --outdir:build " & entry & " tests/test_imports.nim"
   runSuite("pop3_parse")
   runSuite("imap_parse")
   runSuite("limits")

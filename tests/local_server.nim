@@ -17,7 +17,7 @@ type
   Session = object
     listener: Socket
     script: seq[Step]
-    failure: string
+    failure, receivedData: string
 
 func reply*(data: string): Step =
   ## Send one fragment verbatim, including any line endings.
@@ -94,13 +94,14 @@ proc serve(session: ptr Session) {.thread.} =
           line.setLen(0)
         if received != step.data:
           raise newException(IOError, "Unexpected DATA content")
+        session.receivedData = move(received)
       of readCommand:
         if peer.recv(step.data.len, TimeoutMs) != step.data:
           raise newException(IOError, "Unexpected command at step " & $(index + 1))
   except CatchableError as error:
     session.failure = error.msg
 
-proc runServer(script: seq[Step], runClient: proc(port: Port)) =
+proc runServer(script: seq[Step], runClient: proc(port: Port)): string =
   var session = Session(listener: newSocket(), script: script)
   defer: session.listener.close()
   session.listener.bindAddr(Port(0), Loopback)
@@ -115,7 +116,12 @@ proc runServer(script: seq[Step], runClient: proc(port: Port)) =
     joinThread(worker)
   if session.failure.len > 0:
     raise newException(IOError, session.failure)
+  result = move(session.receivedData)
 
 template withServer*(script, port, body: untyped) =
   ## Run a client against an ephemeral port and propagate script failures.
+  discard runServer(@(script), proc(port: Port) = body)
+
+template captureData*(script, port, body: untyped): string =
+  ## Return the last unstuffed DATA payload after the worker has joined.
   runServer(@(script), proc(port: Port) = body)
