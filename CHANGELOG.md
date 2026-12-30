@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Category 07 — Read-only IMAP synchronization
+
+- Added synchronous and asynchronous `examineUids` and `uidSource` to list
+  all UIDs with UIDVALIDITY and fetch source without setting `\Seen`.
+  Callers can distinguish vanished messages, empty bodies and wrong UIDs.
+- Added a loopback example and tests for UID reuse after reopening, empty
+  folders, gaps, concurrent flag changes and preservation of all flags.
+
 ### Category 06 — Byte-exact IMAP FETCH literals
 
 - Fixed empty `FetchResult.body` values for messages fetched with `BODY.PEEK[]`.

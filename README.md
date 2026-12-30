@@ -345,6 +345,39 @@ UID variants use persistent unique identifiers instead of sequence numbers:
 | `uidStore(client, sequence, action, flags)` | `ImapResponse` | Modify flags by UID |
 | `uidCopy(client, sequence, mailbox)` | - | Copy by UID |
 
+#### Read-only synchronization
+
+After signing in, use `examineUids` to open a mailbox with `EXAMINE` and
+list its UIDs with `UID SEARCH ALL`. Pass the printable ASCII mailbox name
+without quotes. UIDs can have gaps. Another reader changing `\Seen` does
+not affect which messages the search finds.
+
+```nim
+import std/options
+
+let snapshot = client.examineUids("INBOX")
+for uid in snapshot.uids:
+  let source = client.uidSource(uid)
+  if source.isSome:
+    echo snapshot.uidValidity, " / ", uid, " returned ", source.get.len, " bytes"
+```
+
+Keep progress per account and mailbox in your application. If
+`snapshot.uidValidity` changes after reopening, discard the old cursor.
+The same UID can now identify a different message.
+
+`uidSource` uses `BODY.PEEK[]` to preserve flags. It returns `none(string)`
+if the message disappeared after the search and `some("")` for an empty
+message. A wrong UID raises `ImapError`. With an asynchronous client,
+`await` both calls.
+
+Run the [local synchronization example](examples/local_uid_sync.nim) to
+see a changed UIDVALIDITY and a message disappearing between commands.
+
+```sh
+nim c -r --outdir:build examples/local_uid_sync.nim
+```
+
 #### FETCH Items
 
 The `items` parameter in `fetch`/`uidFetch` is a standard IMAP fetch data items string:

@@ -1,4 +1,4 @@
-import std/[net, asyncnet, asyncdispatch, strutils]
+import std/[net, asyncnet, asyncdispatch, options, strutils]
 import ./types, ./private/transport
 export types
 
@@ -47,6 +47,7 @@ type
     size*: int
     headers*: string
     body*: string  ## BODY[] contains the complete, undecoded message source.
+    hasSource, hasFlags: bool
 
   SearchResult* = seq[int]
 
@@ -255,6 +256,7 @@ proc parseFetchResponseLine*(line: string): FetchResult =
       if i < data.len and data[i] == '(':
         let flagEnd = data.find(')', i)
         if flagEnd >= 0:
+          result.hasFlags = true
           result.flags = parseFlags(data[i..flagEnd])
           i = flagEnd + 1
     of "UID":
@@ -289,6 +291,7 @@ proc parseFetchResponseLine*(line: string): FetchResult =
         result.headers = value
       else:
         result.body = value
+        result.hasSource = key in ["BODY[]", "BODY.PEEK[]"]
     else:
       # Skip unknown value
       if i < data.len and data[i] == '(':
@@ -450,11 +453,11 @@ proc connect*(client: ImapClient | AsyncImapClient) {.multisync.} =
       client.stream.close()
       raise
 
-func quotedCredential(value: string): string =
+func quotedArgument(value: string): string =
   result = "\""
   for c in value:
     if c notin {' '..'~'}:
-      raise newException(ValueError, "IMAP LOGIN requires printable ASCII")
+      raise newException(ValueError, "IMAP argument requires printable ASCII")
     if c in {'"', '\\'}: result.add('\\')
     result.add(c)
   result.add('"')
@@ -464,7 +467,7 @@ proc login*(client: ImapClient | AsyncImapClient,
   ## LOGIN requires verified TLS and printable ASCII credentials.
   ## Reject LOGINDISABLED before transmitting either credential.
   client.stream.requireTls()
-  let command = "LOGIN " & quotedCredential(username) & " " & quotedCredential(password)
+  let command = "LOGIN " & quotedArgument(username) & " " & quotedArgument(password)
   if client.capabilities.len == 0:
     discard await client.capability()
   if client.hasCapability("LOGINDISABLED"):
@@ -633,6 +636,40 @@ proc uidSearch*(client: ImapClient | AsyncImapClient,
     if line.startsWith("SEARCH"):
       return parseSearchResponse(line)
   result = @[]
+
+proc examineUids*(client: ImapClient | AsyncImapClient, mailbox: string):
+    Future[tuple[uidValidity: int, uids: SearchResult]] {.multisync.} =
+  ## Open a mailbox read-only and list all UIDs regardless of flags.
+  ## Pass the mailbox name without quotes. Discard saved UIDs for this
+  ## account and mailbox when UIDVALIDITY changes.
+  if mailbox.len == 0:
+    raise newException(ValueError, "Empty IMAP mailbox name")
+  let argument = if mailbox.allCharsInSet(IdentChars + {'-', '.', '/'}):
+                   mailbox
+                 else:
+                   quotedArgument(mailbox)
+  let status = await client.examine(argument)
+  if status.uidValidity <= 0:
+    raise newImapError("Missing or invalid UIDVALIDITY")
+  result.uidValidity = status.uidValidity
+  result.uids = await client.uidSearch("ALL")
+
+proc uidSource*(client: ImapClient | AsyncImapClient, uid: int):
+    Future[Option[string]] {.multisync.} =
+  ## Fetch the complete source without setting the Seen flag. A successful
+  ## command with no message returns none. A mismatched UID raises ImapError.
+  if uid <= 0 or uid.uint64 > high(uint32).uint64:
+    raise newException(ValueError, "Invalid IMAP UID")
+  let response = await client.uidFetch($uid, "(UID BODY.PEEK[])")
+  for message in parseFetchResponse(response.untagged):
+    # Other sessions may cause unsolicited flag updates during a fetch.
+    if not message.hasSource and message.hasFlags:
+      continue
+    if message.uid != uid:
+      raise newImapError("Unexpected UID in IMAP FETCH")
+    if not message.hasSource or result.isSome:
+      raise newImapError("Expected one complete IMAP message source")
+    result = some(message.body)
 
 proc uidStore*(client: ImapClient | AsyncImapClient,
                sequence: string, action: string,

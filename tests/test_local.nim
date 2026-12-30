@@ -1,4 +1,4 @@
-import std/[asyncdispatch, net, strutils, unittest]
+import std/[asyncdispatch, net, options, strutils, unittest]
 import nim_mail
 import local_server
 
@@ -228,3 +228,127 @@ template messageTests(label, constructor: untyped) =
 
 messageTests("POP3 messages", newPop3Client)
 messageTests("Async POP3 messages", newAsyncPop3Client)
+
+template uidSyncTests(label, constructor: untyped) =
+  suite label:
+    test "read-only snapshot reports UIDVALIDITY and all available UIDs":
+      withServer([reply("* OK ready\r\n"),
+                  expectCommand("A1 EXAMINE INBOX"),
+                  reply("* OK [UIDVALIDITY 91] valid\r\nA1 OK [READ-ONLY] done\r\n"),
+                  expectCommand("A2 UID SEARCH ALL"),
+                  reply("* SEARCH 3 42\r\nA2 OK done\r\n"),
+                  expectCommand("A3 LOGOUT"), reply("A3 OK bye\r\n")], port):
+        let client = constructor(Loopback, port)
+        defer: runClientCall(client.close())
+        runClientCall(client.connect())
+        let snapshot = runClientCall(client.examineUids("INBOX"))
+        check snapshot.uidValidity == 91
+        check snapshot.uids == @[3, 42]
+
+    test "distinguish disappearance, empty source and a wrong UID":
+      withServer([reply("* OK ready\r\n"),
+                  expectCommand("A1 UID FETCH 3 (UID BODY.PEEK[])"),
+                  reply("* 9 FETCH (FLAGS ())\r\nA1 OK gone\r\n"),
+                  expectCommand("A2 UID FETCH 4 (UID BODY.PEEK[])"),
+                  reply("* 1 FETCH (BODY[] {0}\r\n UID 4)\r\nA2 OK done\r\n"),
+                  expectCommand("A3 UID FETCH 5 (UID BODY.PEEK[])"),
+                  reply("* 1 FETCH (UID 4 BODY[] {3}\r\nbad)\r\nA3 OK done\r\n"),
+                  expectCommand("A4 LOGOUT"), reply("A4 OK bye\r\n")], port):
+        let client = constructor(Loopback, port)
+        defer: runClientCall(client.close())
+        runClientCall(client.connect())
+        let missing = runClientCall(client.uidSource(3))
+        check missing.isNone
+        let empty = runClientCall(client.uidSource(4))
+        check empty == some("")
+        expect ImapError:
+          discard runClientCall(client.uidSource(5))
+
+    test "reopening exposes UID reuse under a new UIDVALIDITY":
+      withServer([reply("* OK ready\r\n"),
+                  expectCommand("A1 EXAMINE INBOX"),
+                  reply("* OK [UIDVALIDITY 7] valid\r\nA1 OK done\r\n"),
+                  expectCommand("A2 UID SEARCH ALL"),
+                  reply("* SEARCH 42\r\nA2 OK done\r\n"),
+                  expectCommand("A3 UID FETCH 42 (UID BODY.PEEK[])"),
+                  reply("* 1 FETCH (UID 42 BODY[] {3}\r\nold)\r\nA3 OK done\r\n"),
+                  expectCommand("A4 EXAMINE INBOX"),
+                  reply("* OK [UIDVALIDITY 8] valid\r\nA4 OK done\r\n"),
+                  expectCommand("A5 UID SEARCH ALL"),
+                  reply("* SEARCH 42\r\nA5 OK done\r\n"),
+                  expectCommand("A6 UID FETCH 42 (UID BODY.PEEK[])"),
+                  reply("* 1 FETCH (UID 42 BODY[] {3}\r\nnew)\r\nA6 OK done\r\n"),
+                  expectCommand("A7 LOGOUT"), reply("A7 OK bye\r\n")], port):
+        let client = constructor(Loopback, port)
+        defer: runClientCall(client.close())
+        runClientCall(client.connect())
+        let first = runClientCall(client.examineUids("INBOX"))
+        let original = runClientCall(client.uidSource(first.uids[0]))
+        let second = runClientCall(client.examineUids("INBOX"))
+        check first.uidValidity != second.uidValidity
+        check first.uids == second.uids
+        let replacement = runClientCall(client.uidSource(second.uids[0]))
+        check original == some("old")
+        check replacement == some("new")
+
+    test "reject missing UIDVALIDITY before searching":
+      withServer([reply("* OK ready\r\n"),
+                  expectCommand("A1 EXAMINE INBOX"), reply("A1 OK done\r\n"),
+                  expectCommand("A2 LOGOUT"), reply("A2 OK bye\r\n")], port):
+        let client = constructor(Loopback, port)
+        defer: runClientCall(client.close())
+        runClientCall(client.connect())
+        expect ImapError:
+          discard runClientCall(client.examineUids("INBOX"))
+
+    test "an empty mailbox still has a UIDVALIDITY":
+      withServer([reply("* OK ready\r\n"),
+                  expectCommand("A1 EXAMINE \"Empty Folder\""),
+                  reply("* 0 EXISTS\r\n* OK [UIDVALIDITY 9] valid\r\nA1 OK done\r\n"),
+                  expectCommand("A2 UID SEARCH ALL"), reply("* SEARCH\r\nA2 OK done\r\n"),
+                  expectCommand("A3 LOGOUT"), reply("A3 OK bye\r\n")], port):
+        let client = constructor(Loopback, port)
+        defer: runClientCall(client.close())
+        runClientCall(client.connect())
+        let snapshot = runClientCall(client.examineUids("Empty Folder"))
+        check snapshot.uidValidity == 9
+        check snapshot.uids.len == 0
+
+    test "another reader changes Seen and fetching preserves every flag":
+      const flags = "* 1 FETCH (UID 3 FLAGS (\\Seen \\Flagged custom))\r\n" &
+                    "* 2 FETCH (UID 42 FLAGS (\\Answered \\Draft))\r\n"
+      withServer([reply("* OK ready\r\n"),
+                  expectCommand("A1 EXAMINE INBOX"),
+                  reply("* OK [UIDVALIDITY 9] valid\r\nA1 OK done\r\n"),
+                  expectCommand("A2 UID SEARCH ALL"),
+                  reply("* 1 FETCH (FLAGS (\\Flagged custom))\r\n* SEARCH 3 42\r\nA2 OK done\r\n"),
+                  expectCommand("A3 UID SEARCH ALL"),
+                  reply("* 1 FETCH (FLAGS (\\Seen \\Flagged custom))\r\n" &
+                        "* SEARCH 3 42\r\nA3 OK done\r\n"),
+                  expectCommand("A4 UID FETCH 3,42 (UID FLAGS)"),
+                  reply(flags & "A4 OK done\r\n"),
+                  expectCommand("A5 UID FETCH 3 (UID BODY.PEEK[])"),
+                  reply("* 1 FETCH (UID 3 BODY[] {1}\r\na)\r\nA5 OK done\r\n"),
+                  expectCommand("A6 UID FETCH 42 (UID BODY.PEEK[])"),
+                  reply("* 2 FETCH (UID 42 BODY[] {1}\r\nb)\r\nA6 OK done\r\n"),
+                  expectCommand("A7 UID FETCH 3,42 (UID FLAGS)"),
+                  reply(flags & "A7 OK done\r\n"),
+                  expectCommand("A8 LOGOUT"), reply("A8 OK bye\r\n")], port):
+        let client = constructor(Loopback, port)
+        defer: runClientCall(client.close())
+        runClientCall(client.connect())
+        let snapshot = runClientCall(client.examineUids("INBOX"))
+        let updated = runClientCall(client.uidSearch("ALL"))
+        check updated == snapshot.uids
+        let before = runClientCall(client.uidFetch("3,42", "(UID FLAGS)"))
+        for uid in updated:
+          let source = runClientCall(client.uidSource(uid))
+          check source.isSome
+        let after = runClientCall(client.uidFetch("3,42", "(UID FLAGS)"))
+        let messages = parseFetchResponse(before.untagged)
+        check messages[0].flags == @["\\Seen", "\\Flagged", "custom"]
+        check messages[1].flags == @["\\Answered", "\\Draft"]
+        check parseFetchResponse(after.untagged) == messages
+
+uidSyncTests("IMAP read-only UID sync", newImapClient)
+uidSyncTests("Async IMAP read-only UID sync", newAsyncImapClient)
