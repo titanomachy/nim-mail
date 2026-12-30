@@ -1,5 +1,5 @@
 import std/unittest
-import mailclient/imap
+import nim_mail/imap
 
 suite "parseFlags":
   test "normal flags":
