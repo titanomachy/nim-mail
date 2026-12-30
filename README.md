@@ -1,6 +1,6 @@
 # nim-mail
 
-Read mail over IMAP and POP3 and inspect [SMTP capabilities](#smtp-client).
+Read mail over IMAP and POP3 and authenticate with [SMTP](#smtp-client).
 Both synchronous and asynchronous APIs use only the Nim standard library.
 
 ## Installation
@@ -31,7 +31,7 @@ Choose one mode for synchronous or asynchronous IMAP and POP3 clients.
 | Required upgrade | `startTls = true` | STARTTLS on port 143 | STLS on port 110 |
 
 With both options off, connections allow unauthenticated commands only.
-Enabling both raises `ValueError`. All four clients verify the
+Enabling both raises `ValueError`. All clients verify the
 certificate chain and require a matching DNS or IP subject alternative name.
 By default they use system trust roots. Pass `caFile` to use a PEM file
 instead for that connection. Setting `caFile` alone leaves TLS off.
@@ -507,14 +507,16 @@ type
 
 ## SMTP Client
 
-Use `import nim_mail/smtp` or `import nim_mail`. SMTP currently supports
-plaintext discovery only. It cannot authenticate or send mail.
+Use `import nim_mail/smtp` or `import nim_mail`. SMTP supports extension
+discovery and authentication. Message delivery is still pending.
 
 | Call | Result |
 | --- | --- |
 | `newSmtpClient(host)` or `newAsyncSmtpClient(host)` | Client on port 25 by default. Both accept `port` and `limits`. |
 | `connect()` | Greeting. Continue only on 220. |
 | `ehlo("client.example")` | On 250, `client.capabilities` lists uppercase extension names with their parameters. |
+| `connect("client.example")` | With `startTls = true`, performs EHLO, requires STARTTLS and repeats EHLO over verified TLS. |
+| `authPlain(user, password)` or `authLogin(user, password)` | Requires verified TLS and the selected mechanism in the latest EHLO. Returns on 235 and raises `AuthenticationError` on refusal. |
 | `quit()` | Final reply, normally 221. Closes the connection. |
 | `close()` | Immediate local cleanup for either client. |
 
@@ -523,6 +525,38 @@ For async clients, await `connect`, `ehlo` and `quit`. Each returns a
 and text `lines` without status prefixes. Inspect 4xx and 5xx replies directly.
 Malformed or conflicting codes raise `SmtpError`. A truncated reply raises
 `IncompleteResponseError`.
+
+### SMTP sign-in
+
+Compile with `-d:ssl`. For required STARTTLS on port 587, pass your client's
+domain to `connect`. Only the second EHLO supplies capabilities for AUTH.
+
+```nim
+import std/net
+import nim_mail/smtp
+
+proc signIn(host, clientDomain, user, password: string) =
+  let client = newSmtpClient(host, Port(587), startTls = true)
+  defer: client.close()
+  if client.connect(clientDomain).code == 220:
+    client.authPlain(user, password)
+    discard client.quit()
+```
+
+For implicit TLS, use `Port(465), useSsl = true`, call `connect()` and check
+for 220, then call `ehlo(clientDomain)` and check for 250 before AUTH.
+Both modes accept `caFile` for private roots. Await authentication on async
+clients. Plaintext connections reject both authentication methods.
+
+The [sign-in example](examples/smtp_auth.nim) prompts for a password and
+accepts `plain` or `login` as the mechanism.
+
+```sh
+nim c -d:ssl --outdir:build examples/smtp_auth.nim
+build/smtp_auth smtp.example.com client.example.com alice plain
+```
+
+### SMTP discovery
 
 Run the [loopback example](examples/local_smtp.nim) without a mail account.
 

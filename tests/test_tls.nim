@@ -6,7 +6,7 @@ template run(call: untyped): untyped =
   else: call
 
 when defined(ssl) and not defined(nimDisableCertificateValidation):
-  import std/[logging, os, osproc, strutils, tempfiles]
+  import std/[base64, logging, os, osproc, strutils, tempfiles]
   import local_server
 
   let directory = createTempDir("nim-mail-", "")
@@ -145,6 +145,8 @@ when defined(ssl) and not defined(nimDisableCertificateValidation):
     except AuthenticationError as error:
       check secret notin error.msg
       check body notin error.msg
+      check encode(secret) notin error.msg
+      check encode("\0alice\0" & secret) notin error.msg
 
   template authTests(constructor, greeting, commands, finish: untyped) =
     suite astToStr(constructor) & " authentication":
@@ -190,12 +192,134 @@ when defined(ssl) and not defined(nimDisableCertificateValidation):
         expectCommand("PASS " & secret & " \"\\"), reply("-ERR " & echoed)],
       @[expectCommand("QUIT"), reply("+OK bye\r\n")])
 
+  template smtpSecurity(constructor: untyped) =
+    suite astToStr(constructor) & " TLS and AUTH":
+      let
+        ca = directory / "trusted.pem"
+        key = directory / "server.key"
+        tls = startTls(directory / "valid.pem", key)
+        hello = @[reply("220 ready\r\n"), expectCommand("EHLO local")]
+        implicit = @[tls] & hello
+        negotiation = hello & @[reply("250-host\r\n250-AUTH PLAIN\r\n250 starttls\r\n"),
+                                expectCommand("STARTTLS")]
+        handshake = negotiation & @[reply("220 proceed\r\n")]
+        upgraded = handshake & @[tls, expectCommand("EHLO local")]
+        plain = "AUTH PLAIN " & encode("\0alice\0" & secret)
+        login = @[expectCommand("AUTH LOGIN"), reply("334 VXNlcm5hbWU6\r\n"),
+                  expectCommand(encode("alice")), reply("334 UGFzc3dvcmQ6\r\n"),
+                  expectCommand(encode(secret))]
+
+      test "implicit TLS and PLAIN":
+        withServer(implicit & @[reply("250-host\r\n250 AUTH LOGIN PLAIN\r\n"),
+                   expectCommand(plain), reply("235 welcome\r\n")], port):
+          let client = constructor("localhost", port, useSsl = true, caFile = ca)
+          defer: client.close()
+          check run(client.connect()).code == 220
+          check run(client.ehlo("local")).code == 250
+          for invalid in ["", "a\0b", "a\rb", "a\nb"]:
+            expect ValueError:
+              run client.authPlain(invalid, secret)
+            expect ValueError:
+              run client.authLogin("alice", invalid)
+          run client.authPlain("alice", secret)
+
+      test "only post-upgrade EHLO authorizes LOGIN":
+        withServer(upgraded & @[reply("250-host\r\n250 auth login\r\n")] &
+                   login & @[reply("235 welcome\r\n")], port):
+          let client = constructor(Loopback, port, startTls = true, caFile = ca)
+          defer: client.close()
+          check run(client.connect("local")).code == 220
+          check client.capabilities == @["AUTH login"]
+          rejected client.authPlain("alice", secret)
+          run client.authLogin("alice", secret)
+
+      test "long PLAIN payload waits for the challenge":
+        let password = repeat("p", 380)
+        withServer(implicit & @[reply("250-host\r\n250 AUTH PLAIN\r\n"),
+                   expectCommand("AUTH PLAIN"), reply("334 \r\n"),
+                   expectCommand(encode("\0alice\0" & password)), reply("235 ok\r\n")], port):
+          let client = constructor(Loopback, port, useSsl = true, caFile = ca)
+          defer: client.close()
+          discard run(client.connect())
+          discard run(client.ehlo("local"))
+          run client.authPlain("alice", password)
+
+      test "LOGIN refusal after username stops before password":
+        withServer(implicit & @[reply("250-host\r\n250 AUTH LOGIN\r\n")] &
+                   login[0..2] & @[reply("535 denied\r\n"), expectCommand("QUIT"), reply("221 bye\r\n")], port):
+          let client = constructor(Loopback, port, useSsl = true, caFile = ca)
+          defer: client.close()
+          discard run(client.connect())
+          discard run(client.ehlo("local"))
+          rejected client.authLogin("alice", secret)
+          discard run(client.quit())
+
+      test "server echoes are redacted":
+        for usePlain in [true, false]:
+          let exchange = if usePlain: @[expectCommand(plain)] else: login
+          withServer(implicit & @[reply("250-host\r\n250 AUTH PLAIN LOGIN\r\n")] &
+                     exchange & @[reply("535 " & plain & " " & encode(secret) & " " & echoed)], port):
+            let client = constructor(Loopback, port, useSsl = true, caFile = ca)
+            defer: client.close()
+            discard run(client.connect())
+            discard run(client.ehlo("local"))
+            if usePlain:
+              rejected client.authPlain("alice", secret)
+            else:
+              rejected client.authLogin("alice", secret)
+
+      test "plaintext blocks both mechanisms":
+        withServer(hello & @[reply("250-host\r\n250 AUTH PLAIN LOGIN\r\n"), expectDisconnect()], port):
+          let client = constructor(Loopback, port)
+          defer: client.close()
+          discard run(client.connect())
+          discard run(client.ehlo("local"))
+          expect MailTlsError:
+            run client.authPlain("alice", secret)
+          expect MailTlsError:
+            run client.authLogin("alice", secret)
+
+      test "missing or refused STARTTLS closes before AUTH":
+        for script in [hello & @[reply("250-host\r\n250 AUTH PLAIN\r\n")],
+                       negotiation & @[reply("454 unavailable\r\n")]]:
+          withServer(script & @[expectDisconnect()], port):
+            let client = constructor(Loopback, port, startTls = true)
+            expect MailTlsError:
+              discard run(client.connect("local"))
+            expect IncompleteResponseError:
+              run client.authPlain("alice", secret)
+
+      test "untrusted issuer and wrong SAN prevent AUTH":
+        for upgrade in [false, true]:
+          for wrongName in [false, true]:
+            let cert = if wrongName: "wrong.pem" else: "valid.pem"
+            let roots = if wrongName: ca else: directory / "other.pem"
+            let prefix = if upgrade: handshake else: @[]
+            withServer(prefix & @[rejectTls(directory / cert, key)], port):
+              let client = constructor(Loopback, port, useSsl = not upgrade,
+                                       startTls = upgrade, caFile = roots)
+              expect MailTlsError:
+                discard run(client.connect(if upgrade: "local" else: ""))
+              expect IncompleteResponseError:
+                run client.authLogin("alice", secret)
+
+      test "handshake is bounded in both modes":
+        for upgrade in [false, true]:
+          let prefix = if upgrade: handshake else: @[]
+          withServer(prefix & @[pauseMs(250), dropConnection()], port):
+            let client = constructor(Loopback, port, MailLimits(connectTimeoutMs: 100),
+                                     useSsl = not upgrade, startTls = upgrade, caFile = ca)
+            expect MailTimeoutError:
+              discard run(client.connect(if upgrade: "local" else: ""))
+
   try:
     certificates()
     let logPath = directory / "client.log"
     let logger = newFileLogger(logPath)
     defer: logger.file.close()
     addHandler(logger)
+    smtpSecurity(newSmtpClient)
+    smtpSecurity(newAsyncSmtpClient)
     imapAuth(newImapClient)
     imapAuth(newAsyncImapClient)
     popAuth(newPop3Client)
@@ -213,6 +337,8 @@ when defined(ssl) and not defined(nimDisableCertificateValidation):
       let output = readFile(logPath)
       check secret notin output
       check body notin output
+      check encode(secret) notin output
+      check encode("\0alice\0" & secret) notin output
   finally:
     removeDir(directory)
 else:
@@ -221,7 +347,12 @@ else:
       for implicit in [true, false]:
         let client = constructor("127.0.0.1", Port(0), useSsl = implicit, startTls = not implicit)
         expect MailTlsError:
-          run client.connect()
+          when client is SmtpClient | AsyncSmtpClient:
+            discard run(client.connect("local"))
+          else:
+            run client.connect()
+  unavailable(newSmtpClient)
+  unavailable(newAsyncSmtpClient)
   unavailable(newImapClient)
   unavailable(newAsyncImapClient)
   unavailable(newPop3Client)

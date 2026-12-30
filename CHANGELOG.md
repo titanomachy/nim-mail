@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Category 09 — SMTP TLS and authentication
+
+- Added implicit TLS and mandatory STARTTLS for both SMTP clients with
+  shared trust, identity and deadline checks. Only the new EHLO after
+  STARTTLS supplies capabilities.
+- Added AUTH PLAIN and LOGIN over verified TLS, a sign-in example and
+  loopback tests for refusals, credential redaction, failed upgrades,
+  invalid certificates and stalled handshakes.
+
 ### Category 08 — SMTP module and server replies
 
 - Added standalone and umbrella imports for blocking and async SMTP clients

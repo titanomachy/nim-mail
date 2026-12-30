@@ -1,5 +1,5 @@
-## Plaintext SMTP greeting and extension discovery. No authentication or delivery.
-import std/[asyncdispatch, asyncnet, net, strutils]
+## SMTP greeting, extension discovery, verified TLS and authentication.
+import std/[asyncdispatch, asyncnet, base64, net, strutils]
 import ./types, ./private/transport
 export types
 
@@ -15,20 +15,27 @@ type
     host*: string
     port*: Port
     limits*: MailLimits
+    useSsl, startTls: bool
+    caFile: string
     capabilities*: seq[string] ## Uppercase keywords with original parameters.
 
   SmtpClient* = SmtpClientBase[Socket]
   AsyncSmtpClient* = SmtpClientBase[AsyncSocket]
 
-proc newSmtpClient*(host: string, port = Port(25), limits = MailLimits()): SmtpClient =
-  ## Create a blocking client. The session budget starts at connect.
+proc newSmtpClient*(host: string, port = Port(25), limits = MailLimits(),
+                    useSsl = false, caFile = "", startTls = false): SmtpClient =
+  ## Choose useSsl for implicit TLS or startTls for a required upgrade.
+  ## caFile replaces system trust roots. The session budget starts at connect.
   limits.validate()
-  SmtpClient(host: host, port: port, limits: limits)
+  SmtpClient(host: host, port: port, limits: limits,
+             useSsl: useSsl, caFile: caFile, startTls: startTls)
 
-proc newAsyncSmtpClient*(host: string, port = Port(25), limits = MailLimits()): AsyncSmtpClient =
-  ## Create an asyncdispatch client with the same limits.
+proc newAsyncSmtpClient*(host: string, port = Port(25), limits = MailLimits(),
+                         useSsl = false, caFile = "", startTls = false): AsyncSmtpClient =
+  ## Async version of newSmtpClient with the same TLS options and limits.
   limits.validate()
-  AsyncSmtpClient(host: host, port: port, limits: limits)
+  AsyncSmtpClient(host: host, port: port, limits: limits,
+                  useSsl: useSsl, caFile: caFile, startTls: startTls)
 
 proc close*(client: SmtpClient | AsyncSmtpClient) =
   ## Release the socket locally without sending QUIT.
@@ -75,19 +82,6 @@ template runIo(client, operation: untyped): untyped =
   else:
     await operation
 
-proc connect*(client: SmtpClient | AsyncSmtpClient): Future[SmtpReply] {.multisync.} =
-  ## Read the greeting. Only a 220 reply leaves the connection open for EHLO.
-  client.close()
-  client.stream = newMailStream(client.limits, client.host)
-  try:
-    runIo(client, client.stream.open(client.host, client.port, false, ""))
-    result = runIo(client, client.stream.readReply())
-    if result.code != 220:
-      client.close()
-  except CatchableError:
-    client.close()
-    raise
-
 proc command(stream: MailStream, line: string): Future[SmtpReply] {.async.} =
   try:
     await stream.send(line & "\r\n")
@@ -98,10 +92,13 @@ proc command(stream: MailStream, line: string): Future[SmtpReply] {.async.} =
     stream.close()
     raise
 
-proc ehlo*(client: SmtpClient | AsyncSmtpClient, identity: string): Future[SmtpReply] {.multisync.} =
-  ## Supply the client's domain or address literal. Only 250 populates capabilities.
+proc validateIdentity(identity: string) =
   if identity.len notin 1..255 or not identity.allCharsInSet({'!'..'~'}):
     raise newException(ValueError, "invalid SMTP EHLO identity")
+
+proc ehlo*(client: SmtpClient | AsyncSmtpClient, identity: string): Future[SmtpReply] {.multisync.} =
+  ## Supply the client's domain or address literal. Only 250 populates capabilities.
+  validateIdentity(identity)
   client.capabilities.setLen(0)
   result = runIo(client, client.stream.command("EHLO " & identity))
   if result.code == 250:
@@ -112,6 +109,80 @@ proc ehlo*(client: SmtpClient | AsyncSmtpClient, identity: string): Future[SmtpR
         client.capabilities.add(extension[0].toUpperAscii)
         if extension.len == 2:
           client.capabilities[^1].add(" " & extension[1])
+
+proc connect*(client: SmtpClient | AsyncSmtpClient,
+              startTlsIdentity = ""): Future[SmtpReply] {.multisync.} =
+  ## Return the greeting. With startTls, supply the client's EHLO identity.
+  ## A 220 then guarantees a verified upgrade and a fresh successful EHLO.
+  client.close()
+  validateTlsMode(client.useSsl, client.startTls)
+  if client.startTls:
+    validateIdentity(startTlsIdentity)
+  elif startTlsIdentity.len > 0:
+    raise newException(ValueError, "STARTTLS identity requires startTls")
+  client.stream = newMailStream(client.limits, client.host)
+  try:
+    runIo(client, client.stream.open(client.host, client.port, client.useSsl, client.caFile))
+    result = runIo(client, client.stream.readReply())
+    if result.code != 220:
+      client.close()
+      return
+    if client.startTls:
+      let initial = await client.ehlo(startTlsIdentity)
+      if initial.code != 250 or "STARTTLS" notin client.capabilities:
+        raise newException(MailTlsError, "SMTP STARTTLS unavailable")
+      client.capabilities.setLen(0)
+      let response = runIo(client, client.stream.command("STARTTLS"))
+      if response.code != 220:
+        raise newException(MailTlsError, "SMTP STARTTLS refused")
+      runIo(client, client.stream.upgrade(client.host, client.caFile))
+      let secure = await client.ehlo(startTlsIdentity)
+      if secure.code != 250:
+        raise newException(SmtpError, "SMTP EHLO failed after STARTTLS")
+  except CatchableError:
+    client.close()
+    raise
+
+proc requireAuth(client: SmtpClient | AsyncSmtpClient, mechanism, username, password: string) =
+  client.stream.requireTls()
+  for value in [username, password]:
+    if value.len == 0 or value.find({'\0', '\r', '\n'}) >= 0:
+      raise newException(ValueError, "invalid SMTP credentials")
+  for extension in client.capabilities:
+    let fields = extension.toUpperAscii.splitWhitespace()
+    if fields.len > 0 and fields[0] == "AUTH" and mechanism in fields[1..^1]:
+      return
+  raise newAuthError("SMTP AUTH mechanism unavailable")
+
+proc authStep(stream: MailStream, line: string, expected: int) {.async.} =
+  let response = await stream.command(line)
+  if response.code != expected:
+    # An unexpected challenge leaves the server waiting for credential data.
+    if response.code == 334:
+      stream.close()
+    raise newAuthError("SMTP authentication failed")
+
+proc authPlain*(client: SmtpClient | AsyncSmtpClient,
+                username, password: string) {.multisync.} =
+  ## Authenticate over verified TLS after EHLO advertises PLAIN.
+  let stream = client.stream
+  client.requireAuth("PLAIN", username, password)
+  let payload = encode("\0" & username & "\0" & password)
+  # RFC 4954 omits the initial response if the command would exceed 512 bytes.
+  if "AUTH PLAIN ".len + payload.len + 2 > 512:
+    runIo(client, stream.authStep("AUTH PLAIN", 334))
+    runIo(client, stream.authStep(payload, 235))
+  else:
+    runIo(client, stream.authStep("AUTH PLAIN " & payload, 235))
+
+proc authLogin*(client: SmtpClient | AsyncSmtpClient,
+                username, password: string) {.multisync.} =
+  ## Send each LOGIN response only after a challenge over verified TLS.
+  let stream = client.stream
+  client.requireAuth("LOGIN", username, password)
+  runIo(client, stream.authStep("AUTH LOGIN", 334))
+  runIo(client, stream.authStep(encode(username), 334))
+  runIo(client, stream.authStep(encode(password), 235))
 
 proc quit*(client: SmtpClient | AsyncSmtpClient): Future[SmtpReply] {.multisync.} =
   ## Send QUIT and close even if the final reply is incomplete.
