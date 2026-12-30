@@ -366,6 +366,29 @@ The `items` parameter in `fetch`/`uidFetch` is a standard IMAP fetch data items 
 
 Combine multiple items in parentheses: `"(FLAGS UID RFC822.SIZE)"`
 
+#### Reading the original message
+
+With a mailbox open, request `BODY.PEEK[]` to read the full message without
+setting `\Seen`. Pass the untagged responses directly to the parser.
+
+```nim
+let response = client.uidFetch("42", "(UID BODY.PEEK[])")
+for message in parseFetchResponse(response.untagged):
+  echo "UID ", message.uid, " returned ", message.body.len, " bytes"
+```
+
+The server returns `BODY[]`. Its literal becomes `message.body`, including
+headers, blank lines, CRLF and encoded attachments. Each raw FETCH entry in
+`response.untagged` retains the `{N}` marker and CRLF so the parser knows
+where the next attribute starts. A disconnect during the literal or before
+tagged completion raises `IncompleteResponseError`.
+
+Run the [32-byte loopback example](examples/local_fetch.nim) without an account.
+
+```sh
+nim c -r --outdir:build examples/local_fetch.nim
+```
+
 #### SEARCH Criteria
 
 The `criteria` parameter in `search`/`uidSearch` uses standard IMAP search syntax:

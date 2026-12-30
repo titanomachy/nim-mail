@@ -46,7 +46,7 @@ type
     flags*: seq[string]
     size*: int
     headers*: string
-    body*: string
+    body*: string  ## BODY[] contains the complete, undecoded message source.
 
   SearchResult* = seq[int]
 
@@ -190,6 +190,25 @@ proc parseSelectResponse*(lines: seq[string]): MailboxStatus =
         try: result.unseen = parseInt(s[0..bracket - 1])
         except ValueError: discard
 
+proc parseLiteralLength(digits: string): int =
+  if digits.len == 0 or not digits.allCharsInSet(Digits):
+    raise newImapError("Invalid IMAP literal length")
+  try:
+    result = parseInt(digits)
+  except ValueError:
+    raise newImapError("Invalid IMAP literal length")
+
+proc takeLiteral(data: string, offset: var int): string =
+  let markerEnd = data.find("}\r\n", offset)
+  if markerEnd < 0:
+    raise newException(IncompleteResponseError, "Incomplete FETCH literal marker")
+  let size = parseLiteralLength(data[offset + 1..<markerEnd])
+  let start = markerEnd + 3
+  if size > data.len - start:
+    raise newException(IncompleteResponseError, "Incomplete FETCH literal")
+  offset = start + size
+  result = data[start..<offset]
+
 proc parseFetchResponseLine*(line: string): FetchResult =
   ## Parse a single FETCH response like "1 FETCH (FLAGS (\\Seen) UID 42 RFC822.SIZE 1024)"
   let fetchPos = line.find("FETCH ")
@@ -210,7 +229,7 @@ proc parseFetchResponseLine*(line: string): FetchResult =
   # Parse key-value pairs within FETCH response
   var i = 0
   while i < data.len:
-    if data[i] == ')' and i == data.len - 1:
+    if data[i] == ')':
       break
     # Skip whitespace
     while i < data.len and data[i] == ' ':
@@ -254,25 +273,22 @@ proc parseFetchResponseLine*(line: string): FetchResult =
         result.size = parseInt(numStr)
     of "BODY[]", "BODY[HEADER]", "BODY[TEXT]", "RFC822", "RFC822.HEADER",
        "BODY.PEEK[]", "BODY.PEEK[HEADER]", "BODY.PEEK[TEXT]":
-      # Handle literal {N} or quoted string
-      if i < data.len and data[i] == '{':
-        let braceEnd = data.find('}', i)
-        if braceEnd > i:
-          # Literal — the actual data follows on next lines
-          # In full response parsing this is handled at the I/O level
-          i = braceEnd + 1
-      elif i < data.len and data[i] == '"':
+      var value: string
+      if data[i] == '{':
+        value = takeLiteral(data, i)
+      elif data[i] == '"':
         inc i
-        var val = ""
         while i < data.len and data[i] != '"':
-          val.add(data[i])
+          value.add(data[i])
           inc i
         if i < data.len:
           inc i
-        if key.contains("HEADER"):
-          result.headers = val
-        else:
-          result.body = val
+      else:
+        continue
+      if key.contains("HEADER"):
+        result.headers = value
+      else:
+        result.body = value
     else:
       # Skip unknown value
       if i < data.len and data[i] == '(':
@@ -291,14 +307,14 @@ proc parseFetchResponseLine*(line: string): FetchResult =
         if i < data.len:
           inc i
       elif i < data.len and data[i] == '{':
-        let braceEnd = data.find('}', i)
-        if braceEnd > i:
-          i = braceEnd + 1
+        discard takeLiteral(data, i)
       else:
         while i < data.len and data[i] notin {' ', ')'}:
           inc i
 
 proc parseFetchResponse*(lines: seq[string]): seq[FetchResult] =
+  ## Parse complete untagged responses from fetch or uidFetch. Keep each
+  ## literal marker, CRLF, payload and continuation together in one string.
   for line in lines:
     if line.contains("FETCH "):
       result.add(parseFetchResponseLine(line))
@@ -315,12 +331,10 @@ template runIo(client: ImapClient | AsyncImapClient, operation: untyped): untype
 
 proc literalSize(stream: MailStream, digits: string): int =
   try:
-    if digits.len == 0 or not digits.allCharsInSet(Digits):
-      raise newException(ValueError, "expected decimal digits")
-    result = parseInt(digits)
-  except ValueError:
+    result = parseLiteralLength(digits)
+  except ImapError:
     stream.close()
-    raise newImapError("Invalid IMAP literal length")
+    raise
   if result > stream.limits.maxMessageBytes:
     stream.close()
     raise newException(MessageTooLargeError, "IMAP literal exceeds message limit")
@@ -335,19 +349,24 @@ proc readResponse(client: ImapClient | AsyncImapClient,
       client.stream.close()
       raise newImapError("Empty IMAP response line")
 
-    # Handle literal data: if line ends with {N}
+    # Preserve FETCH framing so opaque bytes cannot become attribute tokens.
+    let preserveFraming = line.startsWith("* ") and line.contains(" FETCH (")
+    var prefix = ""
     while line.endsWith('}'):
       let braceStart = line.rfind('{')
       if braceStart < 0:
         break
       let litSize = client.stream.literalSize(line[braceStart + 1..^2])
-      let litData = runIo(client, client.stream.readBytes(litSize))
-      line = line[0..<braceStart] & litData
-      let continuation = runIo(client, client.stream.readLine())
-      if continuation.len > 0:
-        line.add(continuation)
+      if preserveFraming:
+        prefix.add(line)
+        prefix.add("\r\n")
       else:
-        break
+        prefix.add(line[0..<braceStart])
+      prefix.add(runIo(client, client.stream.readBytes(litSize)))
+      line = runIo(client, client.stream.readLine())
+    if prefix.len > 0:
+      prefix.add(line)
+      line = move(prefix)
 
     if line.startsWith(tag & " "):
       let rest = line[(tag.len + 1)..^1]

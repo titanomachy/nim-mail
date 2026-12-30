@@ -96,6 +96,66 @@ proc literalScript(size: string): seq[Step] =
 
 template literalTests(label, constructor: untyped) =
   suite label:
+    test "UID FETCH returns all 32 bytes across split reads":
+      const source = "Subject: Test\r\n\r\nHello world!!\r\n"
+      static: doAssert source.len == 32
+      withServer([reply("* OK ready\r\n"),
+                  expectCommand("A1 UID FETCH 42 (UID BODY.PEEK[])"),
+                  reply("* 1 FETCH (UID 42 BODY[] {32}\r\n" & source[0..13]),
+                  pauseMs(10), reply(source[14..^1] & ")\r\nA1 OK done\r\n"),
+                  expectCommand("A2 LOGOUT"), reply("A2 OK bye\r\n")], port):
+        let client = constructor(Loopback, port)
+        defer: runClientCall(client.close())
+        runClientCall(client.connect())
+        let response = runClientCall(client.uidFetch("42", "(UID BODY.PEEK[])"))
+        let messages = parseFetchResponse(response.untagged)
+        require messages.len == 1
+        check messages[0].uid == 42
+        check messages[0].body == source
+
+    test "zero bytes leave the next literal and UID intact":
+      withServer([reply("* OK ready\r\n"),
+                  expectCommand("A1 FETCH 1 (BODY.PEEK[] BODY.PEEK[HEADER] UID)"),
+                  reply("* 1 FETCH (BODY[] {0}\r\n BODY[HEADER] {2}\r\n\r\n UID 42)\r\nA1 OK done\r\n"),
+                  expectCommand("A2 LOGOUT"), reply("A2 OK bye\r\n")], port):
+        let client = constructor(Loopback, port)
+        defer: runClientCall(client.close())
+        runClientCall(client.connect())
+        let response = runClientCall(client.fetch("1", "(BODY.PEEK[] BODY.PEEK[HEADER] UID)"))
+        let messages = parseFetchResponse(response.untagged)
+        require messages.len == 1
+        check messages[0].body == ""
+        check messages[0].headers == "\r\n"
+        check messages[0].uid == 42
+
+    test "disconnect during a literal or before tagged completion fails":
+      for data in ["abc", "abcd)\r\n"]:
+        withServer(literalScript("4") & @[reply(data), dropConnection()], port):
+          let client = constructor(Loopback, port)
+          defer: runClientCall(client.close())
+          runClientCall(client.connect())
+          expect IncompleteResponseError:
+            discard runClientCall(client.uidFetch("42", "(BODY.PEEK[])"))
+
+    test "preserve multipart source and parse attributes after the literal":
+      const source = "Content-Type: multipart/mixed; boundary=b\r\n\r\n" &
+        "--b\r\nContent-Type: text/plain\r\n\r\n) UID 7 {99}\r\nA1 OK done\r\n" &
+        "--b\r\nContent-Disposition: attachment; filename=test.bin\r\n" &
+        "Content-Transfer-Encoding: base64\r\n\r\nAP8=\r\n--b--\r\n"
+      withServer([reply("* OK ready\r\n"),
+                  expectCommand("A1 UID FETCH 42 (UID BODY.PEEK[])"),
+                  reply("* 2 FETCH (BODY[] {" & $source.len & "}\r\n" & source),
+                  pauseMs(5), reply(" UID 42)\r\nA1 OK done\r\n"),
+                  expectCommand("A2 LOGOUT"), reply("A2 OK bye\r\n")], port):
+        let client = constructor(Loopback, port)
+        defer: runClientCall(client.close())
+        runClientCall(client.connect())
+        let response = runClientCall(client.uidFetch("42", "(UID BODY.PEEK[])"))
+        let messages = parseFetchResponse(response.untagged)
+        require messages.len == 1
+        check messages[0].uid == 42
+        check messages[0].body == source
+
     test "accept exactly 1 MiB":
       let script = literalScript($MiB) & @[reply(repeat('x', MiB) & ")\r\nA1 OK done\r\n"),
         expectCommand("A2 LOGOUT"), reply("A2 OK bye\r\n")]
@@ -104,7 +164,7 @@ template literalTests(label, constructor: untyped) =
         defer: runClientCall(client.close())
         runClientCall(client.connect())
         let response = runClientCall(client.uidFetch("42", "(BODY.PEEK[])"))
-        check response.untagged[0].count('x') == MiB
+        check response.untagged == @["1 FETCH (BODY[] {" & $MiB & "}\r\n" & repeat('x', MiB) & ")"]
 
     test "reject a length before waiting for data":
       for size in [$(MiB + 1), "", "-1", "+1", "1_0", "abc", repeat('9', 30)]:

@@ -179,3 +179,21 @@ suite "parseFetchResponse":
   test "empty":
     let results = parseFetchResponse(@[])
     check results.len == 0
+
+suite "FETCH literal framing":
+  test "associate headers and source with their own result":
+    let lines = @[
+      "1 FETCH (BODY[HEADER] {4}\r\na\r\n( BODY[] {3}\r\n)() UID 41)",
+      "2 FETCH (UID 42 BODY[] {4}\r\n\x00\xff\r\n FLAGS (\\Seen))"]
+    let messages = parseFetchResponse(lines)
+    require messages.len == 2
+    check messages[0].uid == 41
+    check messages[0].headers == "a\r\n("
+    check messages[0].body == ")()"
+    check messages[1].uid == 42
+    check messages[1].body == "\x00\xff\r\n"
+    check messages[1].flags == @["\\Seen"]
+
+  test "reject truncated source":
+    expect IncompleteResponseError:
+      discard parseFetchResponseLine("1 FETCH (BODY[] {8}\r\nabc")

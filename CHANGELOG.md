@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Category 06 — Byte-exact IMAP FETCH literals
+
+- Fixed empty `FetchResult.body` values for messages fetched with `BODY.PEEK[]`.
+  Raw FETCH entries retain literal lengths and CRLF across split reads.
+- Added a 32-byte loopback example and synchronous and asynchronous tests
+  for multipart source, empty literals, interrupted downloads and missing
+  tagged completion.
+
 ### Category 05 — Secure IMAP and POP3 sign-in
 
 - Added required IMAP STARTTLS and POP3 STLS with capability checks,
