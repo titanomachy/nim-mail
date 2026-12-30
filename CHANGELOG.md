@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Category 05 — Secure IMAP and POP3 sign-in
+
+- Added required IMAP STARTTLS and POP3 STLS with capability checks,
+  certificate verification and no plaintext fallback.
+- All authentication methods now require verified TLS. IMAP honors
+  LOGINDISABLED and quotes LOGIN credentials. POP3 validates arguments
+  before transmission.
+- Removed server text from protocol and authentication errors. Added
+  loopback tests for upgrades, rejection and redaction, plus a sign-in example.
+
 ### Category 04 — Verified implicit TLS for IMAP and POP3
 
 - Both APIs check certificate chains and DNS or IP subject alternative names

@@ -7,7 +7,7 @@ type
     stream: MailStream
     host*: string
     port*: Port
-    useSsl*: bool
+    useSsl*, startTls*: bool
     limits*: MailLimits
     greeting*: string
     caFile*: string
@@ -36,27 +36,27 @@ type
 # ---------------------------------------------------------------------------
 
 proc newPop3Client*(host: string, port = Port(110),
-                    useSsl = false, limits = MailLimits(), caFile = ""): Pop3Client =
-  ## With useSsl, connect verifies the host using system roots or the
-  ## supplied PEM CA file. TLS requires -d:ssl.
+                    useSsl = false, limits = MailLimits(), caFile = "", startTls = false): Pop3Client =
+  ## Choose useSsl for implicit TLS or startTls for a required upgrade.
+  ## Both verify the host with system roots or caFile and require -d:ssl.
   limits.validate()
   result = Pop3Client(host: host, port: port, useSsl: useSsl,
-                      limits: limits, caFile: caFile)
+                      limits: limits, caFile: caFile, startTls: startTls)
 
 proc newAsyncPop3Client*(host: string, port = Port(110),
-                         useSsl = false, limits = MailLimits(), caFile = ""): AsyncPop3Client =
-  ## With useSsl, connect verifies the host using system roots or the
-  ## supplied PEM CA file. TLS requires -d:ssl.
+                         useSsl = false, limits = MailLimits(), caFile = "", startTls = false): AsyncPop3Client =
+  ## Choose useSsl for implicit TLS or startTls for a required upgrade.
+  ## Both verify the host with system roots or caFile and require -d:ssl.
   limits.validate()
   result = AsyncPop3Client(host: host, port: port, useSsl: useSsl,
-                           limits: limits, caFile: caFile)
+                           limits: limits, caFile: caFile, startTls: startTls)
 
 # ---------------------------------------------------------------------------
 # Parsing (pure functions — no I/O)
 # ---------------------------------------------------------------------------
 
 proc parseResponse*(line: string): Pop3Response =
-  if line.startsWith("+OK"):
+  if line == "+OK" or line.startsWith("+OK "):
     result.ok = true
     if line.len > 3:
       result.message = line[4..^1]
@@ -115,18 +115,6 @@ template runIo(client: Pop3Client | AsyncPop3Client, operation: untyped): untype
   else:
     await operation
 
-proc connect*(client: Pop3Client | AsyncPop3Client) {.multisync.} =
-  ## Start a fresh session deadline before connecting and reading the greeting.
-  client.stream.close()
-  client.stream = newMailStream(client.limits, client.host)
-  runIo(client, client.stream.open(client.host, client.port, client.useSsl, client.caFile))
-  let line = runIo(client, client.stream.readLine())
-  let resp = parseResponse(line)
-  if not resp.ok:
-    client.stream.close()
-    raise newPop3Error("Server rejected connection: " & resp.message)
-  client.greeting = resp.message
-
 proc sendCommand(client: Pop3Client | AsyncPop3Client,
                  command: string): Future[Pop3Response] {.multisync.} =
   runIo(client, client.stream.send(command & "\r\n"))
@@ -145,37 +133,88 @@ proc sendCommandChecked(client: Pop3Client | AsyncPop3Client,
                         command: string): Future[Pop3Response] {.multisync.} =
   result = await client.sendCommand(command)
   if not result.ok:
-    raise newPop3Error(result.message)
+    raise newPop3Error("POP3 command rejected")
 
 proc sendCommandMulti(client: Pop3Client | AsyncPop3Client,
                       command: string): Future[seq[string]] {.multisync.} =
   discard await client.sendCommandChecked(command)
   result = await client.readMultiline()
 
+proc connect*(client: Pop3Client | AsyncPop3Client) {.multisync.} =
+  ## Start a fresh session deadline before connecting and reading the greeting.
+  client.stream.close()
+  validateTlsMode(client.useSsl, client.startTls)
+  client.stream = newMailStream(client.limits, client.host)
+  runIo(client, client.stream.open(client.host, client.port, client.useSsl, client.caFile))
+  let line = runIo(client, client.stream.readLine())
+  let resp = parseResponse(line)
+  if not resp.ok:
+    client.stream.close()
+    raise newPop3Error("POP3 connection rejected")
+  client.greeting = resp.message
+  if client.startTls:
+    try:
+      let capabilities = await client.sendCommandMulti("CAPA")
+      var offered = false
+      for line in capabilities:
+        if line.cmpIgnoreCase("STLS") == 0: offered = true
+      if not offered or not (await client.sendCommand("STLS")).ok:
+        raise newException(MailTlsError, "POP3 STLS unavailable")
+      runIo(client, client.stream.upgrade(client.host, client.caFile))
+    except Pop3Error:
+      client.stream.close()
+      raise newException(MailTlsError, "POP3 capability negotiation failed")
+    except CatchableError:
+      client.stream.close()
+      raise
+
 # ---------------------------------------------------------------------------
 # AUTHORIZATION commands
 # ---------------------------------------------------------------------------
 
+func validateUsername(username: string) =
+  if username.len == 0 or not username.allCharsInSet({'!'..'~'}):
+    raise newException(ValueError, "Expected a printable POP3 username without spaces")
+
+func validatePassword(password: string) =
+  if password.len == 0 or not password.allCharsInSet({' '..'~'}):
+    raise newException(ValueError, "Expected a nonempty printable ASCII password")
+
+proc authenticate(client: Pop3Client | AsyncPop3Client, command: string) {.multisync.} =
+  let resp = await client.sendCommand(command)
+  if not resp.ok:
+    raise newAuthError("POP3 authentication rejected")
+
 proc user*(client: Pop3Client | AsyncPop3Client,
            username: string) {.multisync.} =
-  discard await client.sendCommandChecked("USER " & username)
+  ## Send a single printable ASCII username over verified TLS.
+  client.stream.requireTls()
+  validateUsername(username)
+  await client.authenticate("USER " & username)
 
 proc pass*(client: Pop3Client | AsyncPop3Client,
            password: string) {.multisync.} =
-  let resp = await client.sendCommand("PASS " & password)
-  if not resp.ok:
-    raise newAuthError("Authentication failed: " & resp.message)
+  ## PASS preserves spaces and punctuation over verified TLS.
+  client.stream.requireTls()
+  validatePassword(password)
+  await client.authenticate("PASS " & password)
 
 proc login*(client: Pop3Client | AsyncPop3Client,
             username, password: string) {.multisync.} =
+  ## Validate both arguments before sending USER over verified TLS.
+  client.stream.requireTls()
+  validatePassword(password)
   await client.user(username)
   await client.pass(password)
 
 proc apop*(client: Pop3Client | AsyncPop3Client,
            username, digest: string) {.multisync.} =
-  let resp = await client.sendCommand("APOP " & username & " " & digest)
-  if not resp.ok:
-    raise newAuthError("APOP authentication failed: " & resp.message)
+  ## Send the caller's 32-digit hexadecimal digest over verified TLS.
+  client.stream.requireTls()
+  validateUsername(username)
+  if digest.len != 32 or not digest.allCharsInSet(HexDigits):
+    raise newException(ValueError, "Invalid POP3 APOP digest")
+  await client.authenticate("APOP " & username & " " & digest)
 
 # ---------------------------------------------------------------------------
 # TRANSACTION commands

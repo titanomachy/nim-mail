@@ -14,22 +14,32 @@ Or add to your `.nimble` file:
 requires "nim_mail"
 ```
 
-## Verified implicit TLS
+## Verified TLS and sign-in
 
-To use SSL/TLS connections (POP3S on port 995, IMAPS on port 993), compile with the `-d:ssl` flag:
+All sign-in methods require verified TLS. Compile with OpenSSL support.
 
 ```
 nim c -d:ssl your_app.nim
 ```
 
-Set `useSsl = true` and specify the TLS port. All four clients verify the
+Choose one mode for either synchronous or asynchronous clients.
+
+| Mode | Constructor option | IMAP | POP3 |
+| --- | --- | --- | --- |
+| Implicit TLS | `useSsl = true` | Specify port 993 | Specify port 995 |
+| Required upgrade | `startTls = true` | STARTTLS on port 143 | STLS on port 110 |
+
+With both options off, connections allow unauthenticated commands only.
+Enabling both raises `ValueError`. All four clients verify the
 certificate chain and require a matching DNS or IP subject alternative name.
 By default they use system trust roots. Pass `caFile` to use a PEM file
 instead for that connection. Setting `caFile` alone leaves TLS off.
 
 `connect()` raises `MailTlsError` if verification fails or the build lacks
 verified TLS support. It never retries in plaintext. TCP connection and TLS
-handshake share the connect and session deadlines. Expiry raises
+handshake share the connect deadline for implicit TLS. An upgrade gets
+its own handshake timeout of `connectTimeoutMs`. The session deadline
+covers the entire exchange. Expiry raises
 `MailTimeoutError`.
 
 The [verified greeting example](examples/verified_tls.nim) checks both
@@ -40,6 +50,27 @@ to use system roots.
 nim c -d:ssl --outdir:build examples/verified_tls.nim
 build/verified_tls mail.example.com /path/to/ca.pem
 ```
+
+### Sign in with a required upgrade
+
+`connect()` checks the advertised capabilities and closes the connection
+if the server omits or refuses the upgrade. IMAP refreshes capabilities
+after STARTTLS and blocks LOGIN when the server advertises LOGINDISABLED.
+
+The [sign-in example](examples/secure_login.nim) prompts for a password
+without echoing it and closes the session after authentication.
+
+```sh
+nim c -d:ssl --outdir:build examples/secure_login.nim
+build/secure_login imap mail.example.com alice
+build/secure_login pop3 mail.example.com alice /path/to/ca.pem
+```
+
+Use printable ASCII credentials. IMAP quotes both arguments and escapes
+quotes and backslashes. POP3 requires a nonempty username without spaces
+and a nonempty password that may include spaces. APOP takes a 32-digit
+hexadecimal digest. Invalid arguments raise `ValueError`. Rejected sign-ins
+raise `AuthenticationError` without including server text.
 
 ## POP3 Client
 
@@ -119,8 +150,8 @@ client.login("user@example.com", "password")
 
 | Proc | Description |
 |---|---|
-| `newPop3Client(host, port = Port(110), useSsl = false, limits = MailLimits(), caFile = ""): Pop3Client` | Create synchronous POP3 client |
-| `newAsyncPop3Client(host, port = Port(110), useSsl = false, limits = MailLimits(), caFile = ""): AsyncPop3Client` | Create asynchronous POP3 client |
+| `newPop3Client(host, port = Port(110), useSsl = false, limits = MailLimits(), caFile = "", startTls = false): Pop3Client` | Create synchronous POP3 client |
+| `newAsyncPop3Client(host, port = Port(110), useSsl = false, limits = MailLimits(), caFile = "", startTls = false): AsyncPop3Client` | Create asynchronous POP3 client |
 | `connect(client)` | Connect to server and read greeting |
 | `close(client)` | Gracefully disconnect (sends QUIT if connected) |
 
@@ -262,8 +293,8 @@ client.login("user@example.com", "password")
 
 | Proc | Description |
 |---|---|
-| `newImapClient(host, port = Port(143), useSsl = false, limits = MailLimits(), caFile = ""): ImapClient` | Create synchronous IMAP client |
-| `newAsyncImapClient(host, port = Port(143), useSsl = false, limits = MailLimits(), caFile = ""): AsyncImapClient` | Create asynchronous IMAP client |
+| `newImapClient(host, port = Port(143), useSsl = false, limits = MailLimits(), caFile = "", startTls = false): ImapClient` | Create synchronous IMAP client |
+| `newAsyncImapClient(host, port = Port(143), useSsl = false, limits = MailLimits(), caFile = "", startTls = false): AsyncImapClient` | Create asynchronous IMAP client |
 | `connect(client)` | Connect to server, read greeting, extract capabilities |
 | `close(client)` | Gracefully disconnect (sends LOGOUT if connected) |
 

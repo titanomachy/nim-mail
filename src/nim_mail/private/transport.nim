@@ -1,11 +1,11 @@
 ## Both APIs use unbuffered async sockets so each wait, including writes,
 ## can be interrupted. Blocking callers drive the same operations with waitFor.
-import std/[asyncdispatch, asyncnet, net, strutils]
+import std/[asyncdispatch, asyncnet, net, options, strutils]
 import ../types
 
 type MailStream* = ref object
   socket: AsyncSocket
-  ready: bool
+  ready, verified: bool
   limits*: MailLimits
   session: MailSession
   buffer: string
@@ -62,22 +62,38 @@ when defined(ssl) and not defined(nimDisableCertificateValidation):
     if matches != 1:
       raise newException(MailTlsError, "Server certificate identity mismatch")
 
-proc open*(stream: MailStream, host: string, port: Port, useSsl: bool,
-           caFile: string) {.async.} =
-  if not useSsl:
-    timed(stream, stream.limits.connectTimeoutMs, stream.socket.connect(host, port))
-    stream.ready = true
-    return
+proc validateTlsMode*(implicit, upgrade: bool) =
+  if implicit and upgrade:
+    raise newException(ValueError, "Choose one TLS mode")
+  when not defined(ssl) or defined(nimDisableCertificateValidation):
+    if implicit or upgrade:
+      raise newException(MailTlsError, "Build lacks verified TLS support")
+
+proc requireTls*(stream: MailStream) =
+  if not stream.isOpen:
+    raise newException(IncompleteResponseError, "mail connection closed")
+  if not stream.verified:
+    raise newException(MailTlsError, "Authentication requires verified TLS")
+
+proc verifiedTls(stream: MailStream, host, caFile: string, port: Option[Port]) {.async.} =
+  stream.ready = false
   when defined(ssl) and not defined(nimDisableCertificateValidation):
     try:
       if host.len == 0 or '\0' in host or '\0' in caFile:
         raise newException(MailTlsError, "Invalid TLS host or CA path")
       let context = newContext(verifyMode = CVerifyPeer, caFile = caFile)
       defer: context.destroyContext()
-      context.wrapSocket(stream.socket)
-      # asyncnet.connect includes the handshake in the same timed wait.
-      timed(stream, stream.limits.connectTimeoutMs, stream.socket.connect(host, port))
+      if port.isSome:
+        context.wrapSocket(stream.socket)
+        timed(stream, stream.limits.connectTimeoutMs, stream.socket.connect(host, port.get))
+      else:
+        if stream.offset != stream.buffer.len:
+          raise newException(MailTlsError, "Unexpected plaintext after upgrade")
+        context.wrapConnectedSocket(stream.socket, handshakeAsClient, host)
+        # asyncnet defers the handshake until I/O. Drive it without sending data.
+        timed(stream, stream.limits.connectTimeoutMs, stream.socket.send(nil, 0, {}))
       verifyIdentity(stream.socket, host)
+      stream.verified = true
       stream.ready = true
     except MailTimeoutError:
       raise
@@ -87,6 +103,17 @@ proc open*(stream: MailStream, host: string, port: Port, useSsl: bool,
   else:
     stream.close()
     raise newException(MailTlsError, "Build lacks verified TLS support")
+
+proc open*(stream: MailStream, host: string, port: Port, useSsl: bool,
+           caFile: string) {.async.} =
+  if useSsl:
+    await stream.verifiedTls(host, caFile, some(port))
+  else:
+    timed(stream, stream.limits.connectTimeoutMs, stream.socket.connect(host, port))
+    stream.ready = true
+
+proc upgrade*(stream: MailStream, host, caFile: string): Future[void] =
+  stream.verifiedTls(host, caFile, none(Port))
 
 proc send*(stream: MailStream, data: string) {.async.} =
   if not stream.isOpen:
