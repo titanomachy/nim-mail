@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pages: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: jiro4989/setup-nim-action@ffdfa74c59695df1548c2048caf44dc1c60220a3 # v2.5.2
+        with:
+          nim-version: stable
+          repo-token: ${{ github.token }}
+      - name: Install LCOV
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes lcov libjson-xs-perl
+      - run: nimble check
+      - run: nimble docs -y
+      - name: Run nimble test and measure line coverage
+        run: bash scripts/coverage.sh
+
+      - name: Check out OpenParser for the MIME tests
+        uses: actions/checkout@v7
+        with:
+          repository: openpeeps/openparser
+          ref: ae3cd9685bdf436687732b9d2be1afa400d54ba4
+          path: build/openparser
+          persist-credentials: false
+      - name: Test MIME composition and parsing
+        run: nim c -r --outdir:build --path:build/openparser/src -d:openparserMimeNoSimd tests/test_mime.nim
+      - name: Test SMTP, IMAP and POP3 against GreenMail
+        run: |
+          curl -fsSL --retry 3 -o build/greenmail-standalone-2.1.3.jar \
+            https://repo.maven.apache.org/maven2/com/icegreen/greenmail-standalone/2.1.3/greenmail-standalone-2.1.3.jar
+          sh tests/greenmail.sh
+
+      - name: Configure GitHub Pages
+        if: github.event_name == 'push' && github.repository == 'titanomachy/nim-mail'
+        uses: actions/configure-pages@v6
+      - name: Upload API reference and coverage badge
+        if: github.event_name == 'push' && github.repository == 'titanomachy/nim-mail'
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: build/pages
+          include-hidden-files: true
+
+  deploy:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master' && github.repository == 'titanomachy/nim-mail'
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

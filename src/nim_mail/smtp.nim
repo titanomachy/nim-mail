@@ -1,4 +1,8 @@
 ## SMTP greeting, extension discovery, verified TLS authentication and message submission.
+## Complete each operation before starting the next one on this client.
+## Check for a successful EHLO before MAIL. When the final DATA reply is
+## lost, verify acceptance before retrying to avoid duplicate delivery.
+## See the [SMTP guide](https://github.com/titanomachy/nim-mail/blob/master/docs/smtp.md).
 import std/[asyncdispatch, asyncnet, base64, net, options, strutils]
 from std/unicode import validateUtf8
 import ./types, ./private/transport

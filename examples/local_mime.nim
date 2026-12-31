@@ -1,4 +1,4 @@
-## Run with nim c -r --outdir:build examples/local_mime.nim
+## Run with nim c -r --outdir:build --path:build/openparser/src -d:openparserMimeNoSimd examples/local_mime.nim
 import std/[asyncdispatch, options]
 import openparser/mime
 import nim_mail

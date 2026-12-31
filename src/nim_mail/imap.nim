@@ -1,3 +1,9 @@
+## Read-only synchronization starts with `examineUids`. Keep the returned
+## UIDVALIDITY with saved UIDs for this account and mailbox. Use `uidSource`
+## to distinguish a vanished message from an empty one. Lower-level commands
+## such as `search` and `fetch` take IMAP syntax directly.
+## See the [IMAP guide](https://github.com/titanomachy/nim-mail/blob/master/docs/imap.md).
+
 import std/[net, asyncnet, asyncdispatch, options, sets, strutils]
 import ./types, ./private/transport
 export types

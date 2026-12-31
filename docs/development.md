@@ -1,0 +1,123 @@
+# Development and testing
+
+## Local testing
+
+Tested on Linux x86-64 with nim-mail 0.1.0, Nim 2.4.4 (C backend,
+ORC, threads on) and OpenSSL 4.1.1. Run from the repository root.
+The [GreenMail](#optional-greenmail-interoperability-test) and
+[MIME](#optional-mime-example) tests run separately.
+
+```sh
+nimble integration   # Local server and client tests
+nimble test          # Parser, limits and integration tests
+nimble docs          # API reference in build/pages/index.html
+```
+
+`nimble test` also builds and runs separate import checks for `nim_mail`,
+`nim_mail/imap`, `nim_mail/pop3` and `nim_mail/smtp` with `--noNimblePath`.
+
+Both test tasks write binaries to `build/`. Loopback tests use the OpenSSL
+CLI to generate temporary certificates and need no mail account. They cover
+TLS trust and identity, split greetings, disconnects, deadlines and message
+size boundaries for both APIs. Separate builds check that clients refuse
+requested TLS without `-d:ssl` or with `-d:nimDisableCertificateValidation`.
+
+The [local greeting example](../examples/local_greetings.nim) reads IMAP
+capabilities synchronously and a POP3 greeting asynchronously.
+
+```sh
+nim c -r -d:ssl --outdir:build examples/local_greetings.nim
+```
+
+```text
+IMAP capabilities: @["IMAP4rev1"]
+POP3 greeting: ready
+```
+
+## Optional GreenMail interoperability test
+
+Run these commands from the repository root on Linux with a JDK (tested
+with OpenJDK 25), `keytool`, OpenSSL, `sha256sum` and `curl` available.
+This test runs separately from `nimble test`.
+
+```sh
+mkdir -p build
+curl -fsSL -o build/greenmail-standalone-2.1.3.jar \
+  https://repo.maven.apache.org/maven2/com/icegreen/greenmail-standalone/2.1.3/greenmail-standalone-2.1.3.jar
+sh tests/greenmail.sh
+```
+
+The launcher checks the JAR checksum, creates a temporary TLS certificate
+and starts GreenMail on ephemeral IPv4 loopback ports. Both client APIs
+submit a synthetic message over SMTPS, read it by UID over IMAPS and
+compare the bytes with POP3S retrieval. GreenMail adds routing headers
+and consumes the final DATA line ending. The test checks the original
+headers and body, including lines beginning with dots.
+
+The launcher stops the in-memory server and removes its temporary keys
+on exit. The JAR and compiled test remain in `build/` for reuse.
+
+## Optional MIME example
+
+The [loopback example](../examples/local_mime.nim) fetches a message by IMAP
+UID and decodes its quoted-printable text with `openparser/mime`. It adds a
+line containing just a dot and a binary attachment, then sends the multipart
+message to a local SMTP server. The server removes SMTP dot-stuffing before
+the example parses the received bytes.
+
+With Nim 2.2.10 or newer, run the example and optional tests from the
+repository root. These commands use OpenParser 0.4.12 from a local checkout
+and disable SIMD so no extra Nimble packages are needed.
+
+```sh
+git clone https://github.com/openpeeps/openparser build/openparser
+git -C build/openparser checkout ae3cd9685bdf436687732b9d2be1afa400d54ba4
+nim c -r --outdir:build --path:build/openparser/src -d:openparserMimeNoSimd examples/local_mime.nim
+nim c -r --outdir:build --path:build/openparser/src -d:openparserMimeNoSimd tests/test_mime.nim
+```
+
+The example prints the decoded text and attachment size.
+
+```text
+Café
+.
+End
+sample.bin (5 bytes)
+```
+
+The optional tests compare the text and attachment bytes for both client
+APIs. The transport modules and `nimble test` require no OpenParser checkout.
+
+## Coverage and GitHub Pages
+
+Run these commands from the repository root with Bash, GCC and LCOV 2.x.
+The [workflow](../.github/workflows/ci.yml) uses stable Nim on Ubuntu 24.04
+with `lcov` and `libjson-xs-perl` for faster processing of GCC counters.
+
+```sh
+nimble check
+nimble docs -y
+bash scripts/coverage.sh
+```
+
+The coverage script runs `nimble test` with GCC instrumentation. Each
+suite and build variant has its own temporary compiler cache. LCOV keeps
+only executable lines mapped to `src/**/*.nim`, including the shared
+transport. Generated C, the Nim standard library, test fixtures and
+examples are excluded. The badge shows the total number of hit lines
+divided by the total number of instrumented lines across the package.
+The optional MIME and GreenMail suites run separately from the measurement.
+
+Open `build/pages/index.html` to browse the API. To regenerate just the SVG
+from the current trace, run `bash scripts/coverage_badge.sh`. The report
+stays in `build/coverage.info` and the badge in `build/pages/coverage.svg`.
+Use `lcov --no-function-coverage --summary build/coverage.info` to review
+the line counts. Generated C functions can share Nim source locations,
+so function boundaries can produce LCOV warnings.
+
+Pull requests build the documentation and run all checks. A newer commit
+cancels the previous run for that PR. Only successful pushes to `master`
+in `titanomachy/nim-mail` publish the [API reference](https://titanomachy.github.io/nim-mail/)
+and [coverage badge](https://titanomachy.github.io/nim-mail/coverage.svg).
+In **Settings → Pages → Build and deployment**, the source must be
+**GitHub Actions**. The first successful deployment makes both URLs live.

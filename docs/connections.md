@@ -1,0 +1,131 @@
+# Connections, TLS and limits
+
+All sign-in methods require verified TLS. Compile with OpenSSL support.
+
+```sh
+nim c -d:ssl your_app.nim
+```
+
+Choose one mode for each client. The constructor flags do not change the port.
+
+| Mode | Constructor option | IMAP | POP3 | SMTP |
+| --- | --- | --- | --- | --- |
+| Implicit TLS | `useSsl = true` | 993 | 995 | 465 |
+| Required upgrade | `startTls = true` | STARTTLS on port 143 | STLS on port 110 | STARTTLS on port 587 |
+
+For [SMTP submission](smtp.md#smtp-sign-in), pass your EHLO identity to
+`connect` for STARTTLS. With implicit TLS, issue `ehlo` yourself.
+
+With both options off, connections allow unauthenticated commands only.
+Enabling both raises `ValueError`. All clients verify the
+certificate chain and require a matching DNS or IP subject alternative name.
+By default they use system trust roots. Pass `caFile` to use a PEM file
+instead for that connection. Setting `caFile` alone leaves TLS off.
+
+`connect()` raises `MailTlsError` if verification fails or the build lacks
+verified TLS support. It never retries in plaintext. TCP connection and TLS
+handshake share the connect deadline for implicit TLS. An upgrade gets
+its own handshake timeout of `connectTimeoutMs`. The session deadline
+covers the entire exchange. Expiry raises `MailTimeoutError`.
+
+The [verified greeting example](../examples/verified_tls.nim) checks IMAP and POP3
+on one host without sending credentials. Omit the last argument
+to use system roots.
+
+```sh
+nim c -d:ssl --outdir:build examples/verified_tls.nim
+build/verified_tls mail.example.com /path/to/ca.pem
+```
+
+## Sign in with a required upgrade
+
+`connect()` checks the advertised capabilities and closes the connection
+if the server omits or refuses the upgrade. IMAP refreshes capabilities
+after STARTTLS and blocks LOGIN when the server advertises LOGINDISABLED.
+
+The [sign-in example](../examples/secure_login.nim) prompts for a password
+without echoing it and closes the session after authentication.
+
+```sh
+nim c -d:ssl --outdir:build examples/secure_login.nim
+build/secure_login imap mail.example.com alice
+build/secure_login pop3 mail.example.com alice /path/to/ca.pem
+```
+
+Use printable ASCII credentials for IMAP and POP3. IMAP quotes both arguments and escapes
+quotes and backslashes. POP3 requires a nonempty username without spaces
+and a nonempty password that may include spaces. APOP takes a 32-digit
+hexadecimal digest. Invalid arguments raise `ValueError`. Rejected sign-ins
+raise `AuthenticationError` without including server text.
+
+## Session limits
+
+All clients start a monotonic session deadline in `connect()`. The
+connection wait uses `connectTimeoutMs`. Each subsequent socket read or
+write, including the greeting, uses `readTimeoutMs`. Progress never extends
+the session. The system DNS resolver can block before socket polling begins.
+
+```nim
+import nim_mail
+
+let limits = MailLimits(readTimeoutMs: 3_000)
+let client = newAsyncPop3Client("pop.example.com", limits = limits)
+```
+
+By default, connection and read waits each have 5 seconds, a session has
+15 seconds, and a message may contain up to 1 MiB. Constructors raise
+`ValueError` for nonpositive limits or timeouts over 2,147,483,647 ms.
+
+IMAP checks each advertised literal length before reading its data.
+Malformed or overflowing lengths raise `ImapError`. POP3 checks the size of
+the message returned by `retr` or `top` as it arrives. The count includes
+CRLF between lines and excludes extra transparency dots and the final
+dot line.
+
+A timeout (`MailTimeoutError`), premature EOF (`IncompleteResponseError`),
+or incoming size violation (`MessageTooLargeError`) closes the connection.
+SMTP rejects oversized input locally. After DATA permission, transport
+errors close the connection and return an uncertain outcome.
+Call `connect()` again to start a new session.
+
+Run the [local size checks](../examples/local_limits.nim) or the
+[deadline simulation](../examples/session_limits.nim) without a mail account.
+
+```sh
+nim c -r --outdir:build examples/local_limits.nim
+nim c -r --outdir:build examples/session_limits.nim
+```
+
+## Error handling
+
+Use a verified TLS client and supply the password at runtime.
+Catch specific mail errors before the shared `MailError` base class.
+
+```nim
+try:
+  client.connect()
+  client.login("user", password)
+except AuthenticationError as e:
+  echo "Login failed: ", e.msg
+except Pop3Error as e:
+  echo "POP3 protocol error: ", e.msg
+except ImapError as e:
+  echo "IMAP protocol error: ", e.msg
+except MailError as e:
+  echo "General mail error: ", e.msg
+```
+
+All protocol and transport errors below inherit from `MailError`.
+
+```
+IOError
+  └── MailError
+        ├── Pop3Error
+        ├── ImapError
+        ├── SmtpError
+        ├── AuthenticationError
+        ├── MailTlsError
+        ├── MailTimeoutError
+        ├── MessageTooLargeError
+        └── IncompleteResponseError
+```

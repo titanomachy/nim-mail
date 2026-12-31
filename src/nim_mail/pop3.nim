@@ -1,3 +1,8 @@
+## Use `stat` for mailbox totals and `uidl` for identifiers that survive
+## reconnects. Pass the current message number to `retr` or `top`.
+## Calling `close` attempts QUIT, which can commit pending deletions.
+## See the [POP3 guide](https://github.com/titanomachy/nim-mail/blob/master/docs/pop3.md).
+
 import std/[net, asyncnet, asyncdispatch, strutils]
 import ./types, ./private/transport
 export types

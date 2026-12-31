@@ -1,0 +1,259 @@
+# IMAP client
+
+[Quick start](../README.md#quick-start) · [TLS and limits](connections.md) · [API reference](https://titanomachy.github.io/nim-mail/nim_mail/imap.html)
+
+IMAP (Internet Message Access Protocol v4rev1, [RFC 3501](https://www.rfc-editor.org/rfc/rfc3501.html)) supports folders, flags, search and server-side message storage.
+Compile with `nim c -d:ssl` and supply your server and account details.
+
+For a read-only mirror, start with [UID synchronization](#read-only-synchronization).
+For individual messages, see [reading the original message](#reading-the-original-message).
+
+## Blocking client
+
+```nim
+import nim_mail
+import std/[net, terminal]
+
+proc main() =
+  let password = readPasswordFromStdin()
+  let client = newImapClient("imap.example.com", Port(993), useSsl = true)
+  defer: client.close()
+  client.connect()
+  client.login("user@example.com", password)
+  let mailbox = client.examineUids("INBOX")
+  echo "Messages: ", mailbox.uids.len
+
+main()
+```
+
+## Async client
+
+```nim
+import nim_mail
+import std/[asyncdispatch, net, terminal]
+
+proc main() {.async.} =
+  let password = readPasswordFromStdin()
+  let client = newAsyncImapClient("imap.example.com", Port(993), useSsl = true)
+  defer: await client.close()
+  await client.connect()
+  await client.login("user@example.com", password)
+  let mailbox = await client.examineUids("INBOX")
+  echo "Messages: ", mailbox.uids.len
+
+waitFor main()
+```
+
+## IMAP commands
+
+Low-level commands take IMAP syntax directly. Use trusted values for
+mailbox arguments, sequence sets and search expressions. The higher-level
+`examineUids` helper quotes mailbox names for you.
+
+### Connection
+
+| Proc | Description |
+|---|---|
+| `newImapClient(host, port = Port(143), useSsl = false, limits = MailLimits(), caFile = "", startTls = false): ImapClient` | Create synchronous IMAP client |
+| `newAsyncImapClient(host, port = Port(143), useSsl = false, limits = MailLimits(), caFile = "", startTls = false): AsyncImapClient` | Create asynchronous IMAP client |
+| `connect(client)` | Connect to server, read greeting, extract capabilities |
+| `close(client)` | Gracefully disconnect (sends LOGOUT if connected) |
+
+### Authentication
+
+| Proc | Returns | Description |
+|---|---|---|
+| `login(client, username, password)` | - | Authenticate with LOGIN command |
+| `capability(client)` | `seq[string]` | Query server capabilities |
+| `logout(client)` | - | Send LOGOUT and close connection |
+
+### Mailbox management
+
+| Proc | Returns | Description |
+|---|---|---|
+| `select(client, mailbox)` | `MailboxStatus` | Open mailbox for read/write |
+| `examine(client, mailbox)` | `MailboxStatus` | Open mailbox read-only |
+| `list(client, reference, pattern)` | `seq[MailboxInfo]` | List mailboxes matching pattern |
+| `lsub(client, reference, pattern)` | `seq[MailboxInfo]` | List subscribed mailboxes |
+| `status(client, mailbox, items)` | `MailboxStatus` | Get mailbox status without selecting |
+| `create(client, mailbox)` | - | Create a new mailbox |
+| `delete(client, mailbox)` | - | Delete a mailbox |
+| `rename(client, oldName, newName)` | - | Rename a mailbox |
+| `subscribe(client, mailbox)` | - | Subscribe to a mailbox |
+| `unsubscribe(client, mailbox)` | - | Unsubscribe from a mailbox |
+
+### Message operations
+
+| Proc | Returns | Description |
+|---|---|---|
+| `fetch(client, sequence, items)` | `ImapResponse` | Fetch message data (FLAGS, BODY, etc.) |
+| `search(client, criteria)` | `SearchResult` | Search messages by criteria |
+| `store(client, sequence, action, flags)` | `ImapResponse` | Modify message flags |
+| `copy(client, sequence, mailbox)` | - | Copy messages to another mailbox |
+| `expunge(client)` | - | Permanently remove messages marked \Deleted |
+| `append(client, mailbox, message, flags)` | - | Append a message to a mailbox |
+| `closeMailbox(client)` | - | Close selected mailbox and expunge \Deleted messages |
+| `noop(client)` | - | Keep-alive / poll for server updates |
+
+### UID commands
+
+UIDs identify messages within a mailbox while UIDVALIDITY stays the same.
+
+| Proc | Returns | Description |
+|---|---|---|
+| `examineUids(client, mailbox)` | Tuple of `uidValidity` and `uids` | Open read-only and enumerate all UIDs |
+| `uidSource(client, uid)` | `Option[string]` | Read one complete message without setting `\Seen` |
+| `uidFetch(client, sequence, items)` | `ImapResponse` | Fetch by UID |
+| `uidSearch(client, criteria)` | `SearchResult` | Search by UID |
+| `uidStore(client, sequence, action, flags)` | `ImapResponse` | Modify flags by UID |
+| `uidCopy(client, sequence, mailbox)` | - | Copy by UID |
+
+### Read-only synchronization
+
+After signing in, use `examineUids` to open a mailbox with `EXAMINE` and
+list its UIDs with `UID SEARCH ALL`. Pass the printable ASCII mailbox name
+without quotes. UIDs can have gaps. Another reader changing `\Seen` does
+not affect which messages the search finds.
+
+An explicit empty SEARCH response gives an empty UID list. A missing SEARCH
+response or an invalid UID or UIDVALIDITY raises `ImapError`. Identifiers
+must be decimal integers from 1 through 4294967295 and fit the platform's
+`int` type.
+
+```nim
+import std/options
+
+let snapshot = client.examineUids("INBOX")
+for uid in snapshot.uids:
+  let source = client.uidSource(uid)
+  if source.isSome:
+    echo snapshot.uidValidity, " / ", uid, " returned ", source.get.len, " bytes"
+```
+
+Keep progress per account and mailbox in your application. If
+`snapshot.uidValidity` changes after reopening, discard the old cursor.
+The same UID can now identify a different message.
+
+`uidSource` uses `BODY.PEEK[]` to preserve flags. It returns `none(string)`
+if the message disappeared after the search and `some("")` for an empty
+message. A wrong UID raises `ImapError`. With an asynchronous client,
+`await` both calls.
+
+Run the [local synchronization example](../examples/local_uid_sync.nim) to
+read UID 42 with a 1 MiB message limit and a 15-second session deadline.
+The example also handles a changed UIDVALIDITY and a missing message.
+
+```sh
+nim c -r --outdir:build examples/local_uid_sync.nim
+```
+
+### FETCH items
+
+Pass the items to `fetch` or `uidFetch` as one string.
+
+| Item | Description |
+|---|---|
+| `FLAGS` | Message flags (\Seen, \Answered, etc.) |
+| `UID` | Unique identifier |
+| `RFC822.SIZE` | Message size in bytes |
+| `RFC822` | Full message (headers + body) |
+| `RFC822.HEADER` | Message headers only |
+| `BODY[]` | Full message content |
+| `BODY[HEADER]` | Headers only |
+| `BODY[TEXT]` | Body only |
+| `BODY.PEEK[]` | Full message without setting \Seen |
+| `BODY.PEEK[HEADER]` | Headers without setting \Seen |
+| `ENVELOPE` | Envelope in the raw response |
+| `INTERNALDATE` | Server-assigned date |
+
+Combine items in parentheses, for example `"(FLAGS UID RFC822.SIZE)"`.
+`parseFetchResponse` extracts the sequence number, UID, flags, size, headers
+and body. Inspect `response.untagged` for other items such as `ENVELOPE` and
+`INTERNALDATE`.
+
+### Reading the original message
+
+With a mailbox open, request `BODY.PEEK[]` to read the full message without
+setting `\Seen`. Pass the untagged responses directly to the parser.
+
+```nim
+let response = client.uidFetch("42", "(UID BODY.PEEK[])")
+for message in parseFetchResponse(response.untagged):
+  echo "UID ", message.uid, " returned ", message.body.len, " bytes"
+```
+
+The server returns `BODY[]`. Its literal becomes `message.body`, including
+headers, blank lines, CRLF and encoded attachments. Each raw FETCH entry in
+`response.untagged` retains the `{N}` marker and CRLF so the parser knows
+where the next attribute starts. A disconnect during the literal or before
+tagged completion raises `IncompleteResponseError`.
+
+The parser accepts mixed-case response keywords and decodes escaped quotes
+and backslashes in quoted FETCH values. Malformed attribute lists and duplicate
+attributes raise `ImapError`. Both quoted message data and literals are subject
+to `maxMessageBytes`. For quoted data the client counts decoded bytes as they
+arrive, so an escape pair counts as one byte.
+
+Run the [32-byte loopback example](../examples/local_fetch.nim) without an account.
+
+```sh
+nim c -r --outdir:build examples/local_fetch.nim
+```
+
+### SEARCH criteria
+
+Pass IMAP search syntax to `search` or `uidSearch`.
+
+```nim
+# Simple searches
+let unseen = client.search("UNSEEN")
+let flagged = client.search("FLAGGED")
+let recent = client.search("RECENT")
+
+# Search by sender/subject
+let fromBoss = client.search("FROM \"boss@company.com\"")
+let important = client.search("SUBJECT \"urgent\"")
+
+# Date-based searches
+let thisWeek = client.search("SINCE 20-Mar-2026")
+let oldMail = client.search("BEFORE 01-Jan-2026")
+
+# Combined criteria (AND is implicit)
+let unreadFromBoss = client.search("UNSEEN FROM \"boss@company.com\"")
+
+# OR searches
+let orSearch = client.search("OR FROM \"alice\" FROM \"bob\"")
+
+# Size-based
+let largeMails = client.search("LARGER 1000000")
+```
+
+### STORE actions
+
+The same actions work with `store` and `uidStore`.
+
+| Action | Description |
+|---|---|
+| `+FLAGS` | Add flags to existing flags |
+| `-FLAGS` | Remove specified flags |
+| `FLAGS` | Replace all flags |
+| `+FLAGS.SILENT` | Add flags, don't return updated flags |
+| `-FLAGS.SILENT` | Remove flags, don't return updated flags |
+| `FLAGS.SILENT` | Replace flags, don't return updated flags |
+
+### Copy and mark messages for deletion
+
+Select the source mailbox for writing and check the destination before
+marking the originals. This sequence uses UIDs and leaves expunging to
+the caller.
+
+```nim
+discard client.select("INBOX")
+client.uidCopy("42,57", "Archive")
+discard client.uidStore("42,57", "+FLAGS", @["\\Deleted"])
+```
+
+These commands run separately. If the copy succeeds and the flag update
+fails, retrying both can create duplicates. `expunge()` removes **all**
+messages marked `\Deleted` in the mailbox, including messages marked by
+other sessions.

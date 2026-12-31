@@ -1,3 +1,7 @@
+## Limits and errors shared by IMAP, POP3 and SMTP. The session budget
+## starts at connect and continues across commands, even while idle.
+## See the [connection guide](https://github.com/titanomachy/nim-mail/blob/master/docs/connections.md).
+
 import std/[monotimes, times]
 
 type

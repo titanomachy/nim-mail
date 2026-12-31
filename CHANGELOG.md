@@ -2,136 +2,73 @@
 
 ## Unreleased
 
-### Review fixes
+### Upgrading
 
-- Prevented overlapping SMTP commands from corrupting DATA. Both client
-  variants reject reentrant operations with `SmtpError`.
-- Required a successful EHLO before MAIL and reset abandoned SMTP
-  transactions before reuse. Rejected invalid UTF-8 scalar values in
-  headers and addresses while preserving 8-bit body bytes.
-- Matched IMAP response keywords case-insensitively and validated UIDs
-  and UIDVALIDITY. Missing UID SEARCH results now raise `ImapError`.
-- Preserved braces in IMAP status text, decoded quoted FETCH escapes and
-  enforced message limits during reads. Rejected incomplete FETCH lists
-  and duplicate attributes.
-- Added regression tests and an optional GreenMail round trip over verified
-  SMTPS, IMAPS and POP3S for both the blocking and async clients.
+- **Sign-in requires verified TLS.** Compile with `-d:ssl` and choose
+  implicit TLS or a mandatory upgrade. Plaintext connections can still
+  issue unauthenticated commands. See [TLS modes and ports](docs/connections.md).
+- All clients now enforce per-connection limits. The defaults are 5 seconds
+  to connect, 5 seconds per socket wait, 15 seconds per session and 1 MiB
+  per message. Pass `limits = MailLimits(...)` to change them.
+- Raw IMAP FETCH entries now retain literal markers and CRLF. Pass
+  `response.untagged` directly to `parseFetchResponse`. Code that previously
+  split responses into lines can break on multiline messages.
 
-### Category 13 — Acceptance tests and usage examples
+### Added
 
-- Added blocking and async checks for independent message limits and fixed
-  session deadlines across IMAP, POP3 and SMTP connections.
-- Updated the local UID and envelope examples to set explicit limits and
-  show what happens when the final SMTP acknowledgment is lost.
-- Documented the tested toolchain, local suite and optional MIME checks.
-  Updated sign-in examples to prompt for credentials and included SMTP in
-  the package description.
+- [Blocking and async SMTP clients](docs/smtp.md) with EHLO discovery,
+  multiline replies, enhanced status codes, verified implicit TLS,
+  required STARTTLS and AUTH PLAIN or LOGIN.
+- Separate SMTP envelope negotiation and one-shot DATA transfer. The
+  client checks SMTPUTF8 and 8BITMIME before MAIL, normalizes CRLF,
+  escapes leading dots and preserves individual RCPT replies. A missing
+  final acknowledgment yields `deliveryUncertain` for accepted recipients.
+  The client never resends automatically.
+- [Read-only IMAP synchronization](docs/imap.md#read-only-synchronization)
+  with `examineUids` and `uidSource`. The snapshot includes UIDVALIDITY.
+  Source retrieval preserves flags and distinguishes vanished messages
+  from empty ones.
+- IMAP STARTTLS and POP3 STLS with capability checks, system trust roots
+  or a per-connection PEM `caFile`. TLS verifies the certificate chain and
+  the server's DNS or IP subject alternative name.
+- Typed errors for failed TLS verification, timeouts, oversized messages
+  and incomplete responses. A monotonic session deadline bounds successive
+  reads and writes across commands.
+- An optional [OpenParser example](docs/development.md#optional-mime-example)
+  that decodes an IMAP message and submits multipart text and a binary
+  attachment over SMTP. The protocol modules still use only
+  the Nim standard library.
 
-### Category 12 — Optional MIME reading and composition
+### Fixed
 
-- Added an OpenParser example that decodes an IMAP message and sends UTF-8
-  text, a standalone dot line and a binary attachment over local SMTP.
-- Added optional blocking and async tests that parse the captured DATA bytes
-  and check the decoded text and attachment.
-- Added independent import tests for the package and each protocol with
-  Nimble package lookup disabled.
+- IMAP FETCH now preserves the original message bytes across split reads,
+  including empty literals, embedded CRLF and encoded attachments. It
+  decodes quoted escapes, preserves braces in status text and rejects
+  duplicate attributes and incomplete lists.
+- IMAP handles mixed-case response keywords and rejects invalid UIDs,
+  invalid UIDVALIDITY and missing UID SEARCH results. It honors
+  LOGINDISABLED and escapes LOGIN arguments.
+- IMAP checks literal lengths before downloading data and limits decoded
+  quoted values while reading. POP3 limits RETR and TOP after dot removal
+  and detects missing terminators.
+- SMTP rejects overlapping operations and requires successful EHLO before
+  MAIL on each connection. Starting another envelope resets an abandoned
+  transaction. Invalid UTF-8 in headers and addresses is rejected while
+  8-bit body bytes are preserved.
+- Authentication errors omit server text that could expose credentials.
+  Failed TLS upgrades close the connection without a plaintext retry.
 
-### Category 11 — SMTP message transfer and uncertain outcomes
+### Testing and documentation
 
-- Both clients negotiate 8BITMIME and SMTPUTF8 before MAIL and reject
-  unsupported messages locally.
-- Added one-shot `sendData()` with CRLF normalization, dot-stuffing and
-  per-recipient outcomes that preserve earlier refusals.
-- Extended the loopback example and tests to check received bytes, DATA
-  refusals, private content handling and missing acknowledgments without retries.
-
-### Category 10 — SMTP envelope and recipients
-
-- Added `beginEnvelope` for both clients with separate message bytes,
-  return path (including the null path) and explicit recipients.
-- Preserved ordered RCPT replies and enhanced codes, classified temporary
-  and permanent refusals and limited pending transfers to accepted recipients.
-- Added a loopback example and command-order tests covering mixed replies,
-  sender and recipient refusals, invalid paths and session shutdown.
-
-### Category 09 — SMTP TLS and authentication
-
-- Added implicit TLS and mandatory STARTTLS for both SMTP clients with
-  shared trust, identity and deadline checks. Only the new EHLO after
-  STARTTLS supplies capabilities.
-- Added AUTH PLAIN and LOGIN over verified TLS, a sign-in example and
-  loopback tests for refusals, credential redaction, failed upgrades,
-  invalid certificates and stalled handshakes.
-
-### Category 08 — SMTP module and server replies
-
-- Added standalone and umbrella imports for blocking and async SMTP clients
-  using shared mail deadlines and errors without new dependencies.
-- Added plaintext greetings, EHLO capability discovery and QUIT with
-  structured single-line and multiline replies, including enhanced codes.
-- Added a loopback example and tests for split replies, refusals, malformed
-  or conflicting codes, interrupted replies and read timeouts.
-
-### Category 07 — Read-only IMAP synchronization
-
-- Added synchronous and asynchronous `examineUids` and `uidSource` to list
-  all UIDs with UIDVALIDITY and fetch source without setting `\Seen`.
-  Callers can distinguish vanished messages, empty bodies and wrong UIDs.
-- Added a loopback example and tests for UID reuse after reopening, empty
-  folders, gaps, concurrent flag changes and preservation of all flags.
-
-### Category 06 — Byte-exact IMAP FETCH literals
-
-- Fixed empty `FetchResult.body` values for messages fetched with `BODY.PEEK[]`.
-  Raw FETCH entries retain literal lengths and CRLF across split reads.
-- Added a 32-byte loopback example and synchronous and asynchronous tests
-  for multipart source, empty literals, interrupted downloads and missing
-  tagged completion.
-
-### Category 05 — Secure IMAP and POP3 sign-in
-
-- Added required IMAP STARTTLS and POP3 STLS with capability checks,
-  certificate verification and no plaintext fallback.
-- All authentication methods now require verified TLS. IMAP honors
-  LOGINDISABLED and quotes LOGIN credentials. POP3 validates arguments
-  before transmission.
-- Removed server text from protocol and authentication errors. Added
-  loopback tests for upgrades, rejection and redaction, plus a sign-in example.
-
-### Category 04 — Verified implicit TLS for IMAP and POP3
-
-- Both APIs check certificate chains and DNS or IP subject alternative names
-  using system roots or a per-connection PEM `caFile`.
-- Included the handshake in the connection and session deadlines. Requested
-  TLS fails before authentication when verification is unavailable or fails.
-- Added local certificate and trust isolation tests, builds without verified
-  TLS support and a credential-free greeting example.
-
-### Category 03 — Bounded IMAP and POP3 connections
-
-- Enforced connection, greeting, read, write and session timeouts for both
-  APIs. Timeouts and incomplete responses close the connection.
-- Rejected malformed, overflowing and oversized IMAP literal lengths before
-  reading the literal. Bounded POP3 RETR and TOP and detected missing dot lines.
-- Added a local example and loopback tests for the 1 MiB boundary, oversized
-  announcements without data, stalled greetings and slow replies.
-
-### Category 02 — Configurable limits and typed errors
-
-- Added optional connection, read, session and message limits to all four
-  constructors while preserving existing calls.
-- Added monotonic session timing and a simulated read example.
-- Added TLS, timeout, message size and incomplete response errors alongside
-  `AuthenticationError` under `MailError`.
-- Included boundary, repeated read and exception hierarchy tests in `nimble test`.
-
-### Category 01 — Local test servers and parser baseline
-
-- Confirmed the baseline on Linux with Nim 2.4.4 and `-d:ssl`. All 27 IMAP
-  and 21 POP3 parser tests passed, matching the expected 48.
-- Added a scripted loopback server with command checks, split replies,
-  delays, disconnects and automatic cleanup.
-- Covered split greetings and disconnects before greetings for synchronous
-  and asynchronous IMAP and POP3 clients. Added a local greeting example.
-- Added `nimble integration` and included the local suite in `nimble test`
-  alongside both parser suites.
+- Added `nimble integration` and a scripted local server for split replies,
+  disconnects, deadlines, size boundaries and TLS verification. `nimble test`
+  includes parser tests and isolated imports of all four entry points.
+- Added [GreenMail interoperability tests](docs/development.md#optional-greenmail-interoperability-test)
+  for SMTP submission followed by IMAP and POP3 retrieval over verified
+  TLS, plus MIME round trips for both client APIs.
+- Added a [GitHub Actions workflow](.github/workflows/ci.yml) for pull
+  requests and pushes to `master`. It measures core line coverage with GCC
+  and LCOV, runs both optional suites and publishes the API reference and
+  coverage badge to GitHub Pages after successful pushes to `master`.
+- Added `nimble docs`, a [quick start](README.md#quick-start) and guides
+  for [IMAP](docs/imap.md), [POP3](docs/pop3.md) and [SMTP](docs/smtp.md).
