@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Review fixes
+
+- Prevented overlapping SMTP commands from corrupting DATA. Both client
+  variants reject reentrant operations with `SmtpError`.
+- Required a successful EHLO before MAIL and reset abandoned SMTP
+  transactions before reuse. Rejected invalid UTF-8 scalar values in
+  headers and addresses while preserving 8-bit body bytes.
+- Matched IMAP response keywords case-insensitively and validated UIDs
+  and UIDVALIDITY. Missing UID SEARCH results now raise `ImapError`.
+- Preserved braces in IMAP status text, decoded quoted FETCH escapes and
+  enforced message limits during reads. Rejected incomplete FETCH lists
+  and duplicate attributes.
+- Added regression tests and an optional GreenMail round trip over verified
+  SMTPS, IMAPS and POP3S for both the blocking and async clients.
+
 ### Category 13 — Acceptance tests and usage examples
 
 - Added blocking and async checks for independent message limits and fixed

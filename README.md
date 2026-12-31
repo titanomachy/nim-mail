@@ -277,6 +277,11 @@ list its UIDs with `UID SEARCH ALL`. Pass the printable ASCII mailbox name
 without quotes. UIDs can have gaps. Another reader changing `\Seen` does
 not affect which messages the search finds.
 
+An explicit empty SEARCH response gives an empty UID list. A missing SEARCH
+response or an invalid UID or UIDVALIDITY raises `ImapError`. Identifiers
+must be decimal integers from 1 through 4294967295 and fit the platform's
+`int` type.
+
 ```nim
 import std/options
 
@@ -341,6 +346,12 @@ headers, blank lines, CRLF and encoded attachments. Each raw FETCH entry in
 `response.untagged` retains the `{N}` marker and CRLF so the parser knows
 where the next attribute starts. A disconnect during the literal or before
 tagged completion raises `IncompleteResponseError`.
+
+The parser accepts mixed-case response keywords and decodes escaped quotes
+and backslashes in quoted FETCH values. Malformed attribute lists and duplicate
+attributes raise `ImapError`. Both quoted message data and literals are subject
+to `maxMessageBytes`. For quoted data the client counts decoded bytes as they
+arrive, so an escape pair counts as one byte.
 
 Run the [32-byte loopback example](examples/local_fetch.nim) without an account.
 
@@ -435,6 +446,10 @@ type
 Use `import nim_mail/smtp` or `import nim_mail`. SMTP supports extension
 discovery, authentication, envelope negotiation and message transfer.
 
+Finish each operation before starting another on the same client. Overlapping
+commands raise `SmtpError` before sending bytes. Use separate clients for
+concurrent submissions. You can still call `close()` for local cleanup.
+
 | Call | Result |
 | --- | --- |
 | `newSmtpClient(host)` or `newAsyncSmtpClient(host)` | Client on port 25 by default. Both accept `port` and `limits`. |
@@ -515,11 +530,19 @@ recipient has a full `reply` and a status of `rcptAccepted` (2xx),
 empty if the sender or all recipients were refused, or if a 421 closed the
 session. No message bytes have been sent. QUIT abandons the transaction.
 
+Each connection needs a successful EHLO before MAIL, including after a
+reconnect. If a previous envelope is still open, `beginEnvelope` sends
+`RSET` before starting a new one. This includes the case where every
+recipient was refused. A refused reset closes the connection and raises
+`SmtpError`. Starting a new envelope abandons the previous pending message.
+
 Before MAIL, the client checks `maxMessageBytes` against the original input.
 Use lines of at most 998 bytes without NUL. Separate headers from the body
 with a blank line. Input without that separator counts as body text.
 Non-ASCII addresses or headers require `SMTPUTF8`. An 8-bit body requires
 `8BITMIME`. A missing extension raises `SmtpError` before transmission.
+Invalid UTF-8 in an address or header raises `ValueError`. The body may
+contain non-UTF-8 bytes when the server supports `8BITMIME`.
 
 Call `sendData()` once on the same client (async clients use
 `await client.sendData()`). After a 354 reply the client normalizes line
@@ -745,6 +768,29 @@ nim c -r -d:ssl --outdir:build examples/local_greetings.nim
 IMAP capabilities: @["IMAP4rev1"]
 POP3 greeting: ready
 ```
+
+### Optional GreenMail interoperability test
+
+Run these commands from the repository root on Linux with a JDK (tested
+with OpenJDK 25), `keytool`, OpenSSL, `sha256sum` and `curl` available.
+This test runs separately from `nimble test`.
+
+```sh
+mkdir -p build
+curl -fsSL -o build/greenmail-standalone-2.1.3.jar \
+  https://repo.maven.apache.org/maven2/com/icegreen/greenmail-standalone/2.1.3/greenmail-standalone-2.1.3.jar
+sh tests/greenmail.sh
+```
+
+The launcher checks the JAR checksum, creates a temporary TLS certificate
+and starts GreenMail on ephemeral IPv4 loopback ports. Both client APIs
+submit a synthetic message over SMTPS, read it by UID over IMAPS and
+compare the bytes with POP3S retrieval. GreenMail adds routing headers
+and consumes the final DATA line ending. The test checks the original
+headers and body, including lines beginning with dots.
+
+The launcher stops the in-memory server and removes its temporary keys
+on exit. The JAR and compiled test remain in `build/` for reuse.
 
 ## Attribution and license
 
