@@ -300,3 +300,139 @@ template smtpTests(label, constructor: untyped) =
 
 smtpTests("SMTP", newSmtpClient)
 smtpTests("Async SMTP", newAsyncSmtpClient)
+
+const exclusiveScript = [
+  reply("220 ready\r\n"), expectCommand("EHLO local"), reply("250 ok\r\n"),
+  expectCommand("MAIL FROM:<>"), reply("250 ok\r\n"),
+  expectCommand("RCPT TO:<a@example.org>"), reply("250 ok\r\n"),
+  expectCommand("DATA"), pauseMs(20), reply("354 go\r\n"),
+  expectData("original\r\n"), reply("250 queued\r\n"),
+  expectCommand("QUIT"), reply("221 bye\r\n")]
+
+template prepareTransfer(client: untyped) =
+  discard run(client.connect())
+  discard run(client.ehlo("local"))
+  discard run(client.beginEnvelope("original", "", @["a@example.org"]))
+
+suite "Exclusive SMTP operations":
+  test "an async transfer owns the client until the final reply":
+    withServer(exclusiveScript, port):
+      let client = newAsyncSmtpClient(Loopback, port)
+      defer: client.close()
+      prepareTransfer(client)
+      let pending = client.sendData()
+      expect SmtpError:
+        discard waitFor client.beginEnvelope("other", "other@example.org", @["b@example.org"])
+      expect SmtpError:
+        discard waitFor client.ehlo("other")
+      expect SmtpError:
+        waitFor client.authPlain("alice", "secret")
+      expect SmtpError:
+        waitFor client.authLogin("alice", "secret")
+      expect SmtpError:
+        discard waitFor client.quit()
+      expect SmtpError:
+        discard waitFor client.connect()
+      check (waitFor pending).recipients[0].outcome == deliveryAccepted
+      check (waitFor client.quit()).code == 221
+
+  test "a dispatcher callback cannot re-enter a blocking transfer":
+    withServer(exclusiveScript, port):
+      let client = newSmtpClient(Loopback, port)
+      defer: client.close()
+      prepareTransfer(client)
+      var rejected = false
+      callSoon(proc() {.gcsafe.} =
+        try:
+          discard client.beginEnvelope("other", "", @["b@example.org"])
+        except SmtpError:
+          rejected = true)
+      check client.sendData().recipients[0].outcome == deliveryAccepted
+      check rejected
+      check client.quit().code == 221
+
+template smtpStateTests(constructor: untyped) =
+  suite astToStr(constructor) & " SMTP session state":
+    test "MAIL requires a successful EHLO on this connection":
+      withServer([reply("220 ready\r\n"), expectCommand("EHLO local"), reply("250 ok\r\n"),
+                  expectCommand("EHLO local"), reply("550 denied\r\n"), expectDisconnect()], port):
+        let client = constructor(Loopback, port)
+        defer: client.close()
+        discard run(client.connect())
+        expect SmtpError:
+          discard run(client.beginEnvelope("body", "", @["a@example.org"]))
+        discard run(client.ehlo("local"))
+        discard run(client.ehlo("local"))
+        expect SmtpError:
+          discard run(client.beginEnvelope("body", "", @["a@example.org"]))
+        withServer([reply("220 ready\r\n"), expectDisconnect()], otherPort):
+          client.port = otherPort
+          discard run(client.connect())
+          expect SmtpError:
+            discard run(client.beginEnvelope("body", "", @["a@example.org"]))
+          client.close()
+
+    test "reset rejected and abandoned envelopes, then reuse completed DATA":
+      for scenario in ["all rejected", "abandoned", "DATA refused", "reset refused"]:
+        var script = @[reply("220 ready\r\n"), expectCommand("EHLO local"), reply("250 ok\r\n"),
+                       expectCommand("MAIL FROM:<>"), reply("250 ok\r\n"),
+                       expectCommand("RCPT TO:<a@example.org>")]
+        script.add(reply(if scenario == "all rejected": "550 denied\r\n" else: "250 ok\r\n"))
+        if scenario == "DATA refused":
+          script.add([expectCommand("DATA"), reply("451 later\r\n")])
+        script.add(expectCommand("RSET"))
+        if scenario == "reset refused":
+          script.add([reply("500 denied\r\n"), expectDisconnect()])
+        else:
+          script.add(reply("250 reset\r\n"))
+          for i in 1..2:
+            script.add([expectCommand("MAIL FROM:<>"), reply("250 ok\r\n"),
+                        expectCommand("RCPT TO:<b@example.org>"), reply("250 ok\r\n"),
+                        expectCommand("DATA"), reply("354 go\r\n"), expectData("new\r\n"),
+                        reply("250 queued\r\n")])
+          script.add([expectCommand("QUIT"), reply("221 bye\r\n")])
+        withServer(script, port):
+          let client = constructor(Loopback, port)
+          defer: client.close()
+          discard run(client.connect())
+          discard run(client.ehlo("local"))
+          discard run(client.beginEnvelope("old", "", @["a@example.org"]))
+          if scenario == "DATA refused":
+            check run(client.sendData()).recipients[0].outcome == deliveryRefused
+          if scenario == "reset refused":
+            expect SmtpError:
+              discard run(client.beginEnvelope("new", "", @["b@example.org"]))
+            expect SmtpError:
+              discard run(client.sendData())
+          else:
+            for i in 1..2:
+              discard run(client.beginEnvelope("new", "", @["b@example.org"]))
+              check run(client.sendData()).recipients[0].outcome == deliveryAccepted
+            discard run(client.quit())
+
+    test "strict Unicode scalar boundaries in addresses and headers only":
+      const boundary = "\xe0\xa0\x80\xed\x9f\xbf\xf0\x90\x80\x80\xf4\x8f\xbf\xbf"
+      withServer([reply("220 ready\r\n"), expectCommand("EHLO local"),
+                  reply("250-host\r\n250-SMTPUTF8\r\n250 8BITMIME\r\n"),
+                  expectCommand("MAIL FROM:<> BODY=8BITMIME SMTPUTF8"), reply("250 ok\r\n"),
+                  expectCommand("RCPT TO:<" & boundary & "@example.org>"), reply("250 ok\r\n"),
+                  expectCommand("QUIT"), reply("221 bye\r\n")], port):
+        let client = constructor(Loopback, port)
+        defer: client.close()
+        discard run(client.connect())
+        discard run(client.ehlo("local"))
+        for bad in ["\xed\xa0\x80", "\xe0\x80\x80", "\xf0\x8f\x80\x80", "\xf4\x90\x80\x80",
+                    "\xf5\x80\x80\x80", "\xe0", "\xf4", "\xc0\x80", "\xff"]:
+          expect ValueError:
+            discard run(client.beginEnvelope("Subject: " & bad & "\n\nbody", "", @["a@example.org"]))
+          expect ValueError:
+            discard run(client.beginEnvelope("body", bad & "@example.org", @["a@example.org"]))
+          expect ValueError:
+            discard run(client.beginEnvelope("body", "", @[bad & "@example.org"]))
+        let envelope = run(client.beginEnvelope("Subject: " & boundary & "\n\n\xff", "",
+                                               @[boundary & "@example.org"]))
+        check envelope.pending.isSome
+        discard run(client.quit())
+
+smtpStateTests(newSmtpClient)
+smtpStateTests(newAsyncSmtpClient)
