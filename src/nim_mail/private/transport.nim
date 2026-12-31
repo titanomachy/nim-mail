@@ -130,7 +130,10 @@ proc refill(stream: MailStream) {.async.} =
     stream.close()
     raise newException(IncompleteResponseError, "mail response ended early")
 
-proc readLine*(stream: MailStream, maximum = high(int)): Future[string] {.async.} =
+type LineObserver* = proc(line: string, first: int) {.closure, gcsafe.}
+
+proc readLine*(stream: MailStream, maximum = high(int),
+               observe: LineObserver = nil): Future[string] {.async.} =
   while true:
     if stream.offset == stream.buffer.len:
       await stream.refill()
@@ -139,7 +142,10 @@ proc readLine*(stream: MailStream, maximum = high(int)): Future[string] {.async.
     if stop - stream.offset > maximum - result.len:
       stream.close()
       raise newException(MessageTooLargeError, "mail line exceeds remaining budget")
+    let first = result.len
     result.add(stream.buffer[stream.offset .. stop - 1])
+    if observe != nil:
+      observe(result, first)
     stream.offset = stop
     if newline >= 0:
       inc stream.offset

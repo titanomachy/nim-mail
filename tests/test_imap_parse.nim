@@ -197,3 +197,26 @@ suite "FETCH literal framing":
   test "reject truncated source":
     expect IncompleteResponseError:
       discard parseFetchResponseLine("1 FETCH (BODY[] {8}\r\nabc")
+
+suite "Strict FETCH syntax":
+  test "escaped strings and nested metadata preserve source and following UID":
+    let item = parseFetchResponseLine(
+      "2 fEtCh (ENVELOPE (\"a)\" ({2}\r\n() NIL)) BODY[] \"a\\\"b\\\\c\" UID 7)")
+    check item.body == "a\"b\\c"
+    check item.uid == 7
+    check parseFetchResponse(@["OK FETCH completed", "OK [ALERT] FETCH (UID 1)"]).len == 0
+
+  test "reject missing delimiters, invalid escapes and duplicate attributes":
+    for attrs in ["UID 7", "UID 7) extra", "UID 7 UID 7)", "UID 7 uid 8)",
+                  "UID 0)", "UID 4294967296)", "UID 7x)", "UID 7 FLAGS (\\Seen)",
+                  "BODY[] \"a\" BODY[] \"b\")", "BODY[] \"a\" BODY.PEEK[] \"b\")",
+                  "BODY[] \"abc)", "BODY[] \"bad\\q\")", "BODY[] \"a\"UID 7)",
+                  "BODY[] {1}\r\na", "UID)", "UID 7 BODY[] )", "UID 7 FLAGS () FLAGS ())"]:
+      expect ImapError:
+        discard parseFetchResponseLine("1 FETCH (" & attrs)
+
+  test "different sections and metadata are independent":
+    let item = parseFetchResponseLine(
+      "1 FETCH (BODY[HEADER.FIELDS (DATE FROM)] {1}\r\nx BODY[] \"all\" BODY[TEXT] \"part\" UID 7)")
+    check item.uid == 7
+    check item.body == "all"

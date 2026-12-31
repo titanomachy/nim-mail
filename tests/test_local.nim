@@ -367,3 +367,88 @@ template uidSyncTests(label, constructor: untyped) =
 
 uidSyncTests("IMAP read-only UID sync", newImapClient)
 uidSyncTests("Async IMAP read-only UID sync", newAsyncImapClient)
+
+template snapshotTests(constructor: untyped) =
+  suite astToStr(constructor) & " UID validation":
+    test "mixed case keywords preserve mailbox, UID and literal bytes":
+      withServer([reply("* OK ready\r\n"), expectCommand("A1 EXAMINE MiXeD"),
+                  reply("* ok [UidValidity 4294967295] valid\r\nA1 oK done\r\n"),
+                  expectCommand("A2 UID SEARCH ALL"),
+                  reply("* search 4294967295\r\nA2 ok done\r\n"),
+                  expectCommand("A3 UID FETCH 4294967295 (UID BODY.PEEK[])"),
+                  reply("* OK FETCH started\r\n* 1 fEtCh (body[] {4}\r\naBcD uid 4294967295)\r\nA3 ok done\r\n"),
+                  expectCommand("A4 LOGOUT"), reply("A4 OK bye\r\n")], port):
+        let client = constructor(Loopback, port)
+        defer: runClientCall(client.close())
+        runClientCall(client.connect())
+        let snapshot = runClientCall(client.examineUids("MiXeD"))
+        check snapshot.uidValidity == 4294967295
+        require snapshot.uids.len == 1
+        check snapshot.uids[0] == 4294967295
+        check runClientCall(client.uidSource(snapshot.uids[0])) == some("aBcD")
+
+    test "missing SEARCH and invalid server identifiers cannot become snapshots":
+      for bad in ["", "0", "01", "-1", "+1", "1_2", "4294967296", repeat('9', 30)]:
+        for validity in [false, true]:
+          var script = @[reply("* OK ready\r\n"), expectCommand("A1 EXAMINE INBOX")]
+          if validity:
+            script.add(reply("* OK [UIDVALIDITY " & bad & "] valid\r\nA1 OK done\r\n"))
+          else:
+            script.add([reply("* OK [UIDVALIDITY 1] valid\r\nA1 OK done\r\n"),
+                        expectCommand("A2 UID SEARCH ALL")])
+            if bad.len > 0: script.add(reply("* SEARCH 1 " & bad & "\r\n"))
+            script.add(reply("A2 OK done\r\n"))
+          let tag = if validity: "A2" else: "A3"
+          script.add([expectCommand(tag & " LOGOUT"), reply(tag & " OK bye\r\n")])
+          withServer(script, port):
+            let client = constructor(Loopback, port)
+            defer: runClientCall(client.close())
+            runClientCall(client.connect())
+            expect ImapError:
+              discard runClientCall(client.examineUids("INBOX"))
+
+snapshotTests(newImapClient)
+snapshotTests(newAsyncImapClient)
+
+template fetchSyntaxTests(constructor: untyped) =
+  suite astToStr(constructor) & " FETCH response boundaries":
+    test "status braces, split escapes and exact decoded limit":
+      withServer([reply("* OK ready\r\n"), expectCommand("A1 UID FETCH 42 (UID BODY.PEEK[])"),
+                  reply("* OK FETCH in progress {99}\r\n* 1 FETCH (UID 42 BODY[] \"a\\"),
+                  pauseMs(5), reply("\"\\\\\")\r\nA1 OK completed {notice}\r\n"),
+                  expectCommand("A2 LIST \"\" \"*\""),
+                  reply("* list () \"/\" {3}\r\nMiX\r\nA2 OK done\r\n"),
+                  expectCommand("A3 LOGOUT"), reply("A3 OK bye\r\n")], port):
+        let client = constructor(Loopback, port, limits = small)
+        defer: runClientCall(client.close())
+        runClientCall(client.connect())
+        check runClientCall(client.uidSource(42)) == some("a\"\\")
+        let mailboxes = runClientCall(client.list())
+        require mailboxes.len == 1
+        check mailboxes[0].name == "MiX"
+
+    test "close before the end of an oversized quoted message":
+      for prefix in ["", "BODY[HEADER] {1}\r\nx "]:
+        withServer([reply("* OK ready\r\n"), expectCommand("A1 UID FETCH 42 (UID BODY.PEEK[])"),
+                    reply("* 1 FETCH (UID 42 " & prefix & "BODY[] \"abc"), pauseMs(5),
+                    reply("d"), expectDisconnect(500)], port):
+          let client = constructor(Loopback, port, limits = small)
+          defer: runClientCall(client.close())
+          runClientCall(client.connect())
+          expect MessageTooLargeError:
+            discard runClientCall(client.uidSource(42))
+
+    test "incomplete and duplicate FETCH data cannot succeed":
+      for attrs in ["UID 42 BODY[] {3}\r\nabc", "UID 42 BODY[] \"a\" BODY[] \"b\")",
+                    "UID 42 UID 42 BODY[] \"x\")", "UID 42 BODY[] \"a\\q\")"]:
+        withServer([reply("* OK ready\r\n"), expectCommand("A1 UID FETCH 42 (UID BODY.PEEK[])"),
+                    reply("* 1 FETCH (" & attrs & "\r\nA1 OK done\r\n"),
+                    expectCommand("A2 LOGOUT"), reply("A2 OK bye\r\n")], port):
+          let client = constructor(Loopback, port)
+          defer: runClientCall(client.close())
+          runClientCall(client.connect())
+          expect ImapError:
+            discard runClientCall(client.uidSource(42))
+
+fetchSyntaxTests(newImapClient)
+fetchSyntaxTests(newAsyncImapClient)

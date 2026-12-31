@@ -1,4 +1,4 @@
-import std/[net, asyncnet, asyncdispatch, options, strutils]
+import std/[net, asyncnet, asyncdispatch, options, sets, strutils]
 import ./types, ./private/transport
 export types
 
@@ -83,6 +83,29 @@ proc nextTag(client: ImapClientBase): string =
 # Parsing (pure functions — no I/O)
 # ---------------------------------------------------------------------------
 
+func startsIgnoreCase(line, prefix: string): bool =
+  line.len >= prefix.len and line[0..<prefix.len].cmpIgnoreCase(prefix) == 0
+
+func isSearch(line: string): bool =
+  line.cmpIgnoreCase("SEARCH") == 0 or line.startsIgnoreCase("SEARCH ")
+
+func parseIdentifier(value: string): int =
+  # nz-number uses decimal digits only, without a sign or leading zero.
+  if value.len notin 1..10 or value[0] == '0' or not value.allCharsInSet(Digits):
+    raise newImapError("Invalid IMAP identifier")
+  let number = parseBiggestInt(value)
+  if number > high(uint32).int64 or number > high(int).int64:
+    raise newImapError("IMAP identifier out of range")
+  result = int(number)
+
+func fetchOffset(line: string, start = 0): int =
+  # Match only a numbered FETCH response, never text in a status response.
+  var i = start
+  while i < line.len and line[i] in Digits: inc i
+  if i > start and i + 7 <= line.len and line[i ..< i + 7].cmpIgnoreCase(" FETCH ") == 0:
+    return i + 1
+  return -1
+
 proc parseFlags*(s: string): seq[string] =
   ## Parse "(\\Seen \\Flagged \\Deleted)" into ``@["\\Seen", "\\Flagged", "\\Deleted"]``
   var inner = s.strip()
@@ -98,7 +121,7 @@ proc parseFlags*(s: string): seq[string] =
 proc parseCapabilities*(line: string): seq[string] =
   ## Parse "CAPABILITY IMAP4rev1 STARTTLS AUTH=PLAIN" into seq
   var s = line
-  if s.startsWith("CAPABILITY "):
+  if s.startsIgnoreCase("CAPABILITY "):
     s = s[11..^1]
   for cap in s.split(' '):
     let c = cap.strip()
@@ -108,21 +131,21 @@ proc parseCapabilities*(line: string): seq[string] =
 proc parseSearchResponse*(line: string): SearchResult =
   ## Parse "SEARCH 1 2 3 4" into ``@[1, 2, 3, 4]``
   var s = line
-  if s.startsWith("SEARCH"):
+  if s.isSearch:
     s = s[6..^1].strip()
   if s.len == 0:
     return @[]
   for part in s.split(' '):
     let p = part.strip()
     if p.len > 0:
-      result.add(parseInt(p))
+      result.add(parseIdentifier(p))
 
 proc parseMailboxListLine*(line: string): MailboxInfo =
   ## Parse `LIST (\HasNoChildren) "." "INBOX"` or `LIST (\HasNoChildren) "." INBOX`
   var s = line
-  if s.startsWith("LIST "):
+  if s.startsIgnoreCase("LIST "):
     s = s[5..^1]
-  elif s.startsWith("LSUB "):
+  elif s.startsIgnoreCase("LSUB "):
     s = s[5..^1]
 
   # Parse flags (...)
@@ -136,7 +159,7 @@ proc parseMailboxListLine*(line: string): MailboxInfo =
   let parts = s.split(' ', maxsplit = 1)
   if parts.len >= 1:
     var delim = parts[0].strip()
-    if delim == "NIL":
+    if delim.cmpIgnoreCase("NIL") == 0:
       result.delimiter = ""
     else:
       result.delimiter = delim.strip(chars = {'"'})
@@ -149,42 +172,43 @@ proc parseMailboxListLine*(line: string): MailboxInfo =
 
 proc parseMailboxList*(lines: seq[string]): seq[MailboxInfo] =
   for line in lines:
-    if line.startsWith("LIST ") or line.startsWith("LSUB "):
+    if line.startsIgnoreCase("LIST ") or line.startsIgnoreCase("LSUB "):
       result.add(parseMailboxListLine(line))
 
 proc parseSelectResponse*(lines: seq[string]): MailboxStatus =
   for line in lines:
     let stripped = line.strip()
-    if stripped.endsWith("EXISTS"):
+    let upper = stripped.toUpperAscii()
+    if upper.endsWith("EXISTS"):
       let parts = stripped.split(' ')
       if parts.len >= 1:
         try: result.exists = parseInt(parts[0])
         except ValueError: discard
-    elif stripped.endsWith("RECENT"):
+    elif upper.endsWith("RECENT"):
       let parts = stripped.split(' ')
       if parts.len >= 1:
         try: result.recent = parseInt(parts[0])
         except ValueError: discard
-    elif stripped.startsWith("FLAGS "):
+    elif upper.startsWith("FLAGS "):
       result.flags = parseFlags(stripped[6..^1])
-    elif stripped.startsWith("OK [PERMANENTFLAGS "):
+    elif upper.startsWith("OK [PERMANENTFLAGS "):
       let s = stripped[19..^1]
       let bracket = s.find(']')
       if bracket > 0:
         result.permanentFlags = parseFlags(s[0..bracket - 1])
-    elif stripped.startsWith("OK [UIDNEXT "):
+    elif upper.startsWith("OK [UIDNEXT "):
       let s = stripped[12..^1]
       let bracket = s.find(']')
       if bracket > 0:
         try: result.uidNext = parseInt(s[0..bracket - 1])
         except ValueError: discard
-    elif stripped.startsWith("OK [UIDVALIDITY "):
+    elif upper.startsWith("OK [UIDVALIDITY "):
       let s = stripped[16..^1]
       let bracket = s.find(']')
-      if bracket > 0:
-        try: result.uidValidity = parseInt(s[0..bracket - 1])
-        except ValueError: discard
-    elif stripped.startsWith("OK [UNSEEN "):
+      if bracket < 0:
+        raise newImapError("Malformed UIDVALIDITY")
+      result.uidValidity = parseIdentifier(s[0..<bracket])
+    elif upper.startsWith("OK [UNSEEN "):
       let s = stripped[11..^1]
       let bracket = s.find(']')
       if bracket > 0:
@@ -210,116 +234,123 @@ proc takeLiteral(data: string, offset: var int): string =
   offset = start + size
   result = data[start..<offset]
 
+proc takeQuoted(data: string, offset: var int): string =
+  inc offset
+  while offset < data.len:
+    case data[offset]
+    of '"':
+      inc offset
+      return
+    of '\\':
+      inc offset
+      if offset >= data.len or data[offset] notin {'"', '\\'}:
+        raise newImapError("Invalid FETCH escape")
+    of '\r', '\n', '\0':
+      raise newImapError("Invalid quoted FETCH value")
+    else: discard
+    result.add(data[offset])
+    inc offset
+  raise newImapError("Unterminated quoted FETCH value")
+
+proc takeAtom(data: string, offset: var int): string =
+  let start = offset
+  while offset < data.len and data[offset] notin {' ', '(', ')', '"', '{', '\r', '\n'}:
+    inc offset
+  if start == offset:
+    raise newImapError("Missing FETCH value")
+  result = data[start..<offset]
+
+proc skipValue(data: string, offset: var int) =
+  # Parentheses inside quoted strings and literals do not affect list depth.
+  var depth = 0
+  while offset < data.len:
+    case data[offset]
+    of '(':
+      inc depth
+      inc offset
+    of ')':
+      if depth == 0: raise newImapError("Missing FETCH value")
+      dec depth
+      inc offset
+    of '"': discard takeQuoted(data, offset)
+    of '{': discard takeLiteral(data, offset)
+    of ' ': inc offset
+    else: discard takeAtom(data, offset)
+    if depth == 0: return
+  raise newImapError("Incomplete FETCH value")
+
+proc takeKey(data: string, offset: var int): string =
+  let start = offset
+  # Section names can include a parenthesized list of header fields.
+  while offset < data.len and data[offset] notin {' ', '(', ')'}:
+    if data[offset] == '[':
+      let stop = data.find(']', offset)
+      if stop < 0: raise newImapError("Incomplete FETCH section")
+      offset = stop
+    inc offset
+  if start == offset or offset >= data.len or data[offset] != ' ':
+    raise newImapError("Invalid FETCH attribute")
+  result = data[start..<offset].toUpperAscii()
+  inc offset
+  if offset >= data.len or data[offset] in {' ', ')'}:
+    raise newImapError("Missing FETCH value")
+
 proc parseFetchResponseLine*(line: string): FetchResult =
-  ## Parse a single FETCH response like "1 FETCH (FLAGS (\\Seen) UID 42 RFC822.SIZE 1024)"
-  let fetchPos = line.find("FETCH ")
-  if fetchPos < 0:
-    return
-
-  # Extract sequence number
-  let seqStr = line[0..fetchPos - 1].strip()
-  try: result.id = parseInt(seqStr)
-  except ValueError: discard
-
-  # Extract parenthesized data
-  let parenStart = line.find('(', fetchPos)
-  if parenStart < 0:
-    return
-  let data = line[parenStart + 1..^1]
-
-  # Parse key-value pairs within FETCH response
-  var i = 0
-  while i < data.len:
-    if data[i] == ')':
-      break
-    # Skip whitespace
-    while i < data.len and data[i] == ' ':
-      inc i
-    if i >= data.len:
-      break
-
-    # Read key
-    var key = ""
-    while i < data.len and data[i] notin {' ', '(', ')'}:
-      key.add(data[i])
-      inc i
-    key = key.toUpperAscii()
-
-    # Skip space
-    while i < data.len and data[i] == ' ':
-      inc i
-    if i >= data.len:
-      break
-
+  ## Parse one complete numbered FETCH response, retaining opaque message bytes.
+  let fetchPos = fetchOffset(line)
+  if fetchPos < 0: return
+  result.id = parseIdentifier(line[0 ..< fetchPos - 1])
+  var i = fetchPos + "FETCH ".len
+  if i >= line.len or line[i] != '(':
+    raise newImapError("Missing FETCH attribute list")
+  inc i
+  var seen: HashSet[string]
+  while i < line.len:
+    let key = takeKey(line, i)
+    if seen.containsOrIncl(key):
+      raise newImapError("Duplicate FETCH attribute")
     case key
     of "FLAGS":
-      if i < data.len and data[i] == '(':
-        let flagEnd = data.find(')', i)
-        if flagEnd >= 0:
-          result.hasFlags = true
-          result.flags = parseFlags(data[i..flagEnd])
-          i = flagEnd + 1
+      if line[i] != '(': raise newImapError("Invalid FETCH flags")
+      let start = i
+      skipValue(line, i)
+      result.flags = parseFlags(line[start..<i])
+      result.hasFlags = true
     of "UID":
-      var numStr = ""
-      while i < data.len and data[i] in {'0'..'9'}:
-        numStr.add(data[i])
-        inc i
-      if numStr.len > 0:
-        result.uid = parseInt(numStr)
+      result.uid = parseIdentifier(takeAtom(line, i))
     of "RFC822.SIZE":
-      var numStr = ""
-      while i < data.len and data[i] in {'0'..'9'}:
-        numStr.add(data[i])
-        inc i
-      if numStr.len > 0:
-        result.size = parseInt(numStr)
+      result.size = parseLiteralLength(takeAtom(line, i))
     of "BODY[]", "BODY[HEADER]", "BODY[TEXT]", "RFC822", "RFC822.HEADER",
        "BODY.PEEK[]", "BODY.PEEK[HEADER]", "BODY.PEEK[TEXT]":
       var value: string
-      if data[i] == '{':
-        value = takeLiteral(data, i)
-      elif data[i] == '"':
-        inc i
-        while i < data.len and data[i] != '"':
-          value.add(data[i])
-          inc i
-        if i < data.len:
-          inc i
+      let present = line[i] in {'{', '"'}
+      case line[i]
+      of '{': value = takeLiteral(line, i)
+      of '"': value = takeQuoted(line, i)
       else:
-        continue
+        if takeAtom(line, i).cmpIgnoreCase("NIL") != 0:
+          raise newImapError("Invalid FETCH string")
       if key.contains("HEADER"):
         result.headers = value
-      else:
+      elif key in ["BODY[]", "BODY.PEEK[]"]:
+        if result.hasSource: raise newImapError("Duplicate FETCH source")
+        result.hasSource = present
         result.body = value
-        result.hasSource = key in ["BODY[]", "BODY.PEEK[]"]
+      elif not result.hasSource:
+        result.body = value
     else:
-      # Skip unknown value
-      if i < data.len and data[i] == '(':
-        var depth = 1
-        inc i
-        while i < data.len and depth > 0:
-          if data[i] == '(':
-            inc depth
-          elif data[i] == ')':
-            dec depth
-          inc i
-      elif i < data.len and data[i] == '"':
-        inc i
-        while i < data.len and data[i] != '"':
-          inc i
-        if i < data.len:
-          inc i
-      elif i < data.len and data[i] == '{':
-        discard takeLiteral(data, i)
-      else:
-        while i < data.len and data[i] notin {' ', ')'}:
-          inc i
+      skipValue(line, i)
+    if i == line.high and line[i] == ')': return
+    if i >= line.len or line[i] != ' ':
+      raise newImapError("Malformed FETCH attribute list")
+    inc i
+  raise newImapError("Incomplete FETCH attribute list")
 
 proc parseFetchResponse*(lines: seq[string]): seq[FetchResult] =
   ## Parse complete untagged responses from fetch or uidFetch. Keep each
   ## literal marker, CRLF, payload and continuation together in one string.
   for line in lines:
-    if line.contains("FETCH "):
+    if fetchOffset(line) >= 0:
       result.add(parseFetchResponseLine(line))
 
 # ---------------------------------------------------------------------------
@@ -342,22 +373,62 @@ proc literalSize(stream: MailStream, digits: string): int =
     stream.close()
     raise newException(MessageTooLargeError, "IMAP literal exceeds message limit")
 
+func isFetchLine(line: string): bool =
+  line.startsWith("* ") and fetchOffset(line, 2) >= 0
+
+func allowsLiteral(line: string): bool =
+  # Tagged replies and untagged status text can end in arbitrary braces.
+  for prefix in ["* LIST ", "* LSUB ", "* STATUS ", "* NAMESPACE ", "* ID "]:
+    if line.startsIgnoreCase(prefix): return true
+
+func isMessageString(line: string, quote: int): bool =
+  if quote < 2 or line[quote - 1] != ' ': return false
+  let last = quote - 2
+  if line[last] in {']', '>'}: return true
+  let start = line.rfind({' ', '('}, 0, last) + 1
+  result = line[start..last].toUpperAscii() in ["RFC822", "RFC822.HEADER", "RFC822.TEXT"]
+
+proc readImapLine(stream: MailStream, fetchContinuation = false): Future[string] =
+  # Watch new bytes only. An escape pair consumes one decoded message byte.
+  var quoted, escaped, bounded: bool
+  var count = 0
+  proc observe(line: string, first: int) {.gcsafe.} =
+    if not fetchContinuation and not line.isFetchLine: return
+    for i in first..<line.len:
+      if not quoted:
+        if line[i] == '"':
+          quoted = true
+          bounded = isMessageString(line, i)
+          count = 0
+      elif not escaped and line[i] == '"':
+        quoted = false
+      elif not escaped and line[i] == '\\':
+        escaped = true
+      else:
+        escaped = false
+        inc count
+        if bounded and count > stream.limits.maxMessageBytes:
+          stream.close()
+          raise newException(MessageTooLargeError, "IMAP quoted message exceeds limit")
+  stream.readLine(observe = observe)
+
 proc readResponse(client: ImapClient | AsyncImapClient,
                   tag: string): Future[ImapResponse] {.multisync.} =
   result.tag = tag
   result.untagged = @[]
   while true:
-    var line = runIo(client, client.stream.readLine())
+    var line = runIo(client, client.stream.readImapLine())
     if line == "":
       client.stream.close()
       raise newImapError("Empty IMAP response line")
 
     # Preserve FETCH framing so opaque bytes cannot become attribute tokens.
-    let preserveFraming = line.startsWith("* ") and line.contains(" FETCH (")
+    let preserveFraming = line.isFetchLine
+    let canReadLiteral = preserveFraming or line.allowsLiteral
     var prefix = ""
-    while line.endsWith('}'):
+    while canReadLiteral and line.endsWith('}'):
       let braceStart = line.rfind('{')
-      if braceStart < 0:
+      if braceStart <= 0 or line[braceStart - 1] notin {' ', '('}:
         break
       let litSize = client.stream.literalSize(line[braceStart + 1..^2])
       if preserveFraming:
@@ -366,7 +437,7 @@ proc readResponse(client: ImapClient | AsyncImapClient,
       else:
         prefix.add(line[0..<braceStart])
       prefix.add(runIo(client, client.stream.readBytes(litSize)))
-      line = runIo(client, client.stream.readLine())
+      line = runIo(client, client.stream.readImapLine(preserveFraming))
     if prefix.len > 0:
       prefix.add(line)
       line = move(prefix)
@@ -518,7 +589,7 @@ proc status*(client: ImapClient | AsyncImapClient,
   let resp = await client.sendCommandChecked("STATUS " & mailbox & " " & itemStr)
   result.name = mailbox
   for line in resp.untagged:
-    if line.startsWith("STATUS "):
+    if line.startsIgnoreCase("STATUS "):
       let parenStart = line.find('(')
       if parenStart >= 0:
         let data = line[parenStart + 1..^2]
@@ -539,8 +610,7 @@ proc status*(client: ImapClient | AsyncImapClient,
             try: result.uidNext = parseInt(parts[i + 1])
             except ValueError: discard
           of "UIDVALIDITY":
-            try: result.uidValidity = parseInt(parts[i + 1])
-            except ValueError: discard
+            result.uidValidity = parseIdentifier(parts[i + 1])
           else: discard
           i += 2
 
@@ -577,7 +647,7 @@ proc search*(client: ImapClient | AsyncImapClient,
              criteria: string): Future[SearchResult] {.multisync.} =
   let resp = await client.sendCommandChecked("SEARCH " & criteria)
   for line in resp.untagged:
-    if line.startsWith("SEARCH"):
+    if line.isSearch:
       return parseSearchResponse(line)
   result = @[]
 
@@ -633,9 +703,9 @@ proc uidSearch*(client: ImapClient | AsyncImapClient,
                 criteria: string): Future[SearchResult] {.multisync.} =
   let resp = await client.sendCommandChecked("UID SEARCH " & criteria)
   for line in resp.untagged:
-    if line.startsWith("SEARCH"):
+    if line.isSearch:
       return parseSearchResponse(line)
-  result = @[]
+  raise newImapError("Missing UID SEARCH response")
 
 proc examineUids*(client: ImapClient | AsyncImapClient, mailbox: string):
     Future[tuple[uidValidity: int, uids: SearchResult]] {.multisync.} =
