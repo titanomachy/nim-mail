@@ -2,7 +2,7 @@ import std/os
 
 # Package
 version       = "0.1.0"
-author        = "akvilary"
+author        = "titanomachy"
 description   = "Synchronous and asynchronous IMAP, POP3 and SMTP clients for Nim"
 license       = "MIT"
 srcDir        = "src"

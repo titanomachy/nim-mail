@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Release preparation
+
+- Added the MIT `LICENSE` file retaining attribution for both `akvilary/mailclient`
+  and `nim-mail`, updated the Nimble package author metadata to `titanomachy`,
+  and translated the README protocol reference section to English.
+
 ### IMAP IDLE
 
 - Both clients now support `idle(durationMs, onUpdate)` for live mailbox
