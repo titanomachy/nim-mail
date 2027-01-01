@@ -201,8 +201,11 @@ TLS. Their cleanup behavior differs.
   a later QUIT failure is no reason to resend the message.
 
 The [loopback example](examples/local_tls_shutdown.nim) checks alert receipt
-for all three protocols. The TLS suite covers both APIs over implicit TLS
-and STARTTLS (STLS for POP3).
+for all three protocols and reconnects after an interrupted POP3 QUIT.
+The shutdown write shares the session deadline and is capped by
+`readTimeoutMs`. On timeout, reconnect before issuing another command.
+The Linux tests force short writes, blocked sends and write errors, then
+check that late callbacks leave a reused socket descriptor untouched.
 
 ```sh
 nim c -r -d:ssl --outdir:build examples/local_tls_shutdown.nim

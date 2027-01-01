@@ -84,14 +84,53 @@ when defined(ssl) and not defined(nimDisableCertificateValidation):
       if result.len == previous: break
     raise newException(MailTlsError, "Incomplete TLS shutdown")
 
+  when defined(posix):
+    import std/[monotimes, times]
+    from std/posix import SocketHandle, send, MSG_NOSIGNAL, EINTR, EAGAIN, EWOULDBLOCK
+
+    proc sendAlert(stream: MailStream, data: string) {.async.} =
+      # A writable event can run before an expired timer. AsyncFD.send retries
+      # short writes internally, so check both budgets at each syscall here.
+      let now = getMonoTime()
+      let budget = stream.session.waitMs(stream.limits.readTimeoutMs, now)
+      let deadline = now + initDuration(milliseconds = budget)
+      let pending = newFuture[void]("sendAlert")
+      var offset = 0
+      proc writeReady(fd: AsyncFD): bool {.gcsafe.} =
+        result = true
+        # closeSocket invokes remaining callbacks after unregistering the fd.
+        if pending.finished: return
+        if getMonoTime() >= deadline:
+          pending.fail(newException(MailTimeoutError, "TLS shutdown wait expired"))
+          return
+        let count = send(SocketHandle(fd), unsafeAddr data[offset],
+                         data.len - offset, MSG_NOSIGNAL)
+        if count < 0:
+          let error = osLastError()
+          if error.int32 in [EINTR, EAGAIN, EWOULDBLOCK]: return false
+          pending.fail(newOSError(error))
+        elif count == 0:
+          pending.fail(newException(MailTlsError, "TLS shutdown made no progress"))
+        else:
+          offset += count
+          if offset < data.len: return false
+          pending.complete()
+
+      addWrite(AsyncFD(stream.socket.getFd()), writeReady)
+      if not (await withTimeout(pending, budget)) and not pending.finished:
+        pending.fail(newException(MailTimeoutError, "TLS shutdown wait expired"))
+      pending.read()
+      discard stream.session.waitMs(stream.limits.readTimeoutMs)
+
   proc finishTls(stream: MailStream) {.async.} =
     try:
       discard stream.session.waitMs(stream.limits.readTimeoutMs)
       let data = shutdownOutput(stream.socket.sslHandle)
-      # AsyncFD.send retains the string and handles partial writes. Disable
-      # SafeDisconn so a failed write cannot look like successful delivery.
-      let fd = AsyncFD(stream.socket.getFd())
-      waitWithinBudget(stream, stream.limits.readTimeoutMs, fd.send(data, {}))
+      when defined(posix):
+        await stream.sendAlert(data)
+      else:
+        let fd = AsyncFD(stream.socket.getFd())
+        waitWithinBudget(stream, stream.limits.readTimeoutMs, fd.send(data, {}))
     except CatchableError as failure:
       try: stream.socket.close()
       except CatchableError: discard

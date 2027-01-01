@@ -1,14 +1,14 @@
 ## One scripted loopback connection per test. The server runs independently
 ## so blocking clients and async clients can use the same scripts.
 import std/[atomics, net, os]
-from std/nativesockets import selectRead, selectWrite, setBlocking
+from std/nativesockets import selectRead, selectWrite, setBlocking, recv
 
 const
   Loopback* = "127.0.0.1"
   TimeoutMs = 3000
 
 type
-  Action = enum sendBytes, readCommand, readData, delay, checkSilence, bareEof, disconnect, readEof, sendTlsShutdown, readTlsShutdown, handshake, expectRejection
+  Action = enum sendBytes, readCommand, readData, delay, checkSilence, bareEof, disconnect, readEof, readAbort, sendTlsShutdown, readTlsShutdown, handshake, expectRejection
   Step* = object
     action: Action
     data, key: string
@@ -43,6 +43,10 @@ func dropConnection*(): Step =
 
 func expectDisconnect*(withinMs: Positive = TimeoutMs): Step =
   Step(action: readEof, milliseconds: withinMs)
+
+func expectAbort*(): Step =
+  ## Require TCP EOF without another command or even an encrypted TLS alert.
+  Step(action: readAbort)
 
 when defined(ssl):
   import std/[monotimes, openssl, times]
@@ -131,6 +135,12 @@ proc serve(session: ptr Session) {.thread.} =
           SSL_set_shutdown(peer.sslHandle, SSL_SENT_SHUTDOWN or SSL_RECEIVED_SHUTDOWN)
         return
       of disconnect: return
+      of readAbort:
+        var sockets = @[peer.getFd()]
+        var octet: char
+        if selectRead(sockets, TimeoutMs) <= 0 or
+            recv(peer.getFd(), addr octet, 1, 0) != 0:
+          raise newException(IOError, "Expected immediate TCP EOF")
       of readEof:
         if peer.recv(1, step.milliseconds) != "":
           raise newException(IOError, "Expected client disconnect")
@@ -173,7 +183,7 @@ proc runServer(script: seq[Step], runClient: proc(port: Port)): string =
   # Direct SSL_read must see any bytes following the last command.
   var buffered = true
   for step in script:
-    if step.action == readTlsShutdown: buffered = false
+    if step.action in {readTlsShutdown, readAbort}: buffered = false
   var session = Session(listener: newSocket(buffered = buffered), script: script)
   defer: session.listener.close()
   session.listener.bindAddr(Port(0), Loopback)

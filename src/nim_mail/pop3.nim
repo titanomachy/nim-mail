@@ -289,7 +289,8 @@ proc uidl*(client: Pop3Client | AsyncPop3Client,
 
 proc quit*(client: Pop3Client | AsyncPop3Client) {.multisync.} =
   ## Wait for the full reply (including -ERR), then flush TLS close_notify.
-  ## An interrupted reply can leave the outcome of DELE unknown.
+  ## An interrupted reply can leave the outcome of DELE unknown. The stream
+  ## stays closed on error. Reconnect before issuing another command.
   # Detach before yielding so cleanup cannot issue a second QUIT.
   let stream = move(client.stream)
   defer: stream.close()

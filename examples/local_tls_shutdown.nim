@@ -33,12 +33,26 @@ proc main() =
     waitFor client.logout()
   echo "Loopback server received close_notify after IMAP LOGOUT"
 
+  # An incomplete QUIT leaves the client disconnected. Reuse it only after
+  # connecting again. Never replay a previous session's deletions.
+  let pop = newPop3Client(Loopback, useSsl = true, caFile = cert)
+  withServer([startTls(cert, key), reply("+OK ready\r\n"),
+              expectCommand("QUIT"), reply("+OK part"), dropWithoutAlert()], port):
+    pop.port = port
+    pop.connect()
+    defer: pop.close()
+    try:
+      pop.quit()
+      raise newException(IOError, "Expected an interrupted QUIT")
+    except IncompleteResponseError:
+      echo "POP3 QUIT interrupted, reconnecting"
+
   withServer([startTls(cert, key), reply("+OK ready\r\n"),
               expectCommand("QUIT"), reply("+OK bye\r\n"), expectTlsShutdown()], port):
-    let client = newPop3Client(Loopback, port, useSsl = true, caFile = cert)
-    client.connect()
-    defer: client.close() # Attempts QUIT only while connected.
-    client.quit()
+    pop.port = port
+    pop.connect()
+    defer: pop.close()
+    pop.quit()
   echo "Loopback server received close_notify after POP3 QUIT"
 
   withServer([startTls(cert, key), reply("220 ready\r\n"),

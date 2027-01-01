@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### TLS shutdown deadlines and resource lifetime
+
+- POSIX clients check the remaining time before each shutdown write. A
+  delayed dispatcher can no longer send alert bytes after expiry.
+- Added Linux tests for short, blocked and failed writes, descriptor reuse
+  and concurrent connections. Both APIs exercise aborts, redacted errors
+  and repeated reconnects with dispatcher and future checks.
+- Verified separate imports and TLS, plaintext and disabled-verification
+  builds on Nim 2.0.4, 2.2.12 and 2.4.4.
+
 ### POP3 and SMTP QUIT
 
 - Both APIs now flush TLS `close_notify` after complete QUIT replies on

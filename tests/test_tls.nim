@@ -6,7 +6,7 @@ template run(call: untyped): untyped =
   else: call
 
 when defined(ssl) and not defined(nimDisableCertificateValidation):
-  import std/[base64, logging, os, osproc, strutils, tempfiles]
+  import std/[base64, logging, monotimes, os, osproc, strutils, tempfiles, times]
   import local_server
 
   let directory = createTempDir("nim-mail-", "")
@@ -48,15 +48,18 @@ when defined(ssl) and not defined(nimDisableCertificateValidation):
 
       test "reject mismatched SAN even when common name matches":
         for host in ["localhost", Loopback]:
+          let baseline = activeDescriptors()
           withServer([rejectTls(directory / "wrong.pem", directory / "server.key")], port):
             let client = constructor(host, port, useSsl = true, caFile = directory / "trusted.pem")
             expect MailTlsError:
               run client.connect()
             expect IncompleteResponseError:
               run client.login("test-user", "test-secret")
+          check activeDescriptors() == baseline
 
       test "stalled handshake consumes connect or session budget":
         for limits in [MailLimits(connectTimeoutMs: 100), MailLimits(sessionTimeoutMs: 100)]:
+          let baseline = activeDescriptors()
           withServer([pauseMs(300), dropConnection()], port):
             let client = constructor(Loopback, port, true, limits, directory / "trusted.pem")
             when typeof(client.connect()) is Future:
@@ -68,6 +71,8 @@ when defined(ssl) and not defined(nimDisableCertificateValidation):
             else:
               expect MailTimeoutError:
                 client.connect()
+            run client.close()
+          check activeDescriptors() == baseline
 
   template upgradeTests(constructor, greeting, query, offered, missing, upgrade,
                         accepted, refused, afterTls: untyped) =
@@ -430,7 +435,7 @@ when defined(ssl) and not defined(nimDisableCertificateValidation):
       test "timeout after BYE allows a fresh connection":
         let client = constructor(Loopback, useSsl = true, caFile = ca,
                                  limits = MailLimits(readTimeoutMs: 200))
-        withServer(logoutScript(false) & @[reply(bye), pauseMs(350)], port):
+        withServer(logoutScript(false) & @[reply(bye), pauseMs(350), expectAbort()], port):
           client.port = port
           run client.connect()
           expect MailTimeoutError:
@@ -580,8 +585,74 @@ when defined(ssl) and not defined(nimDisableCertificateValidation):
           discard run(client.connect())
           check run(client.quit()).code == 221
 
+  when defined(futureLogging):
+    import std/[asyncfutures, tables]
+
+  template lifetimeTests(constructor: untyped) =
+    suite "TLS lifetime " & astToStr(constructor):
+      test "repeated normal shutdown, abort and reconnect leave the dispatcher idle":
+        let client = constructor(Loopback, useSsl = true, caFile = directory / "trusted.pem",
+          limits = MailLimits(connectTimeoutMs: 500, readTimeoutMs: 500))
+        let opening = @[serverTls(), reply("+OK ready\r\n"), expectCommand("QUIT")]
+        for cycle in 1..3:
+          withServer(opening & @[reply("+OK bye\r\n"), expectTlsShutdown()], port):
+            client.port = port
+            run client.connect()
+            run client.quit()
+            run client.close()
+          withServer(opening & @[reply("+OK partial"), dropWithoutAlert()], port):
+            client.port = port
+            run client.connect()
+            expect IncompleteResponseError:
+              run client.quit()
+            run client.close()
+          check activeDescriptors() == 0
+        # withTimeout can leave inactive timers queued until their expiry.
+        # Nim 2.0 drain subtracts cumulative elapsed time on every iteration.
+        let deadline = getMonoTime() + initDuration(seconds = 2)
+        while hasPendingOperations() and getMonoTime() < deadline:
+          poll(25)
+        check not hasPendingOperations()
+        when defined(futureLogging):
+          for info, count in getFuturesInProgress():
+            checkpoint info.fromProc
+            check count == 0
+
+      test "oversized and truncated messages abort without QUIT":
+        let client = constructor(Loopback, useSsl = true, caFile = directory / "trusted.pem",
+          limits = MailLimits(connectTimeoutMs: 500, readTimeoutMs: 500, maxMessageBytes: 4))
+        let opening = @[serverTls(), reply("+OK ready\r\n"), expectCommand("RETR 1")]
+        let baseline = activeDescriptors()
+        withServer(opening & @[reply("+OK " & echoed & body & "\r\n"), expectAbort()], port):
+          client.port = port
+          run client.connect()
+          try:
+            discard run(client.retr(1))
+            fail()
+          except MessageTooLargeError as error:
+            check body notin error.msg
+            check secret notin error.msg
+          run client.close()
+        check activeDescriptors() == baseline
+        withServer(opening & @[reply("+OK " & echoed & "ab"), dropWithoutAlert()], port):
+          client.port = port
+          run client.connect()
+          try:
+            discard run(client.retr(1))
+            fail()
+          except IncompleteResponseError as error:
+            check body notin error.msg
+            check secret notin error.msg
+          run client.close()
+        check activeDescriptors() == baseline
+
+  when defined(linux): include shutdown_writes
+
   try:
     certificates()
+    when defined(linux): shutdownWrites()
+    lifetimeTests(newPop3Client)
+    lifetimeTests(newAsyncPop3Client)
     popQuitTests(newPop3Client)
     popQuitTests(newAsyncPop3Client)
     smtpQuitTests(newSmtpClient)
