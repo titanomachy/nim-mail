@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Bounded TLS shutdown in MailStream
+
+- Added a private asynchronous shutdown operation for verified streams.
+  It blocks new I/O, shares one write across repeated calls and flushes
+  the encrypted alert within the existing socket and session limits.
+  Plaintext and error paths retain immediate cleanup.
+- Added loopback tests for both shutdown orders, repeated calls and
+  plaintext closure, plus a runnable transport example. Protocol clients
+  have yet to adopt the new operation.
+
 ### TLS shutdown tests
 
 - Added a bounded loopback check for a received TLS `close_notify`. Both

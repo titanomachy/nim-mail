@@ -6,6 +6,7 @@ import ../types
 type MailStream* = ref object
   socket: AsyncSocket
   ready, verified: bool
+  shutdownFuture: Future[void]
   limits*: MailLimits
   session: MailSession
   buffer: string
@@ -18,26 +19,84 @@ proc newMailStream*(limits: MailLimits, host: string): MailStream =
              socket: newAsyncSocket(domain, buffered = false))
 
 proc close*(stream: MailStream) =
-  if stream != nil:
+  ## Abort immediately unless normal shutdown already owns the socket.
+  if stream != nil and stream.shutdownFuture == nil and not stream.socket.isClosed:
+    stream.ready = false
     stream.socket.close()
 
 proc isOpen*(stream: MailStream): bool =
   stream != nil and stream.ready and not stream.socket.isClosed
 
-template timed(stream: MailStream, timeout: int, operation: untyped): untyped =
-  try:
+proc requireOpen(stream: MailStream) =
+  if not stream.isOpen:
+    raise newException(IncompleteResponseError, "mail connection closed")
+
+template waitWithinBudget(stream: MailStream, timeout: int, operation: untyped): untyped =
+  block:
     let budget = stream.session.waitMs(timeout)
     let pending = operation
     if not await withTimeout(pending, budget):
       raise newException(MailTimeoutError, "mail socket wait expired")
     discard stream.session.waitMs(timeout)
     pending.read()
+
+template timed(stream: MailStream, timeout: int, operation: untyped): untyped =
+  try:
+    waitWithinBudget(stream, timeout, operation)
   except CatchableError:
     stream.close()
     raise
 
 when defined(ssl) and not defined(nimDisableCertificateValidation):
   import std/openssl
+
+  when not declared(SSL_get_wbio):
+    proc SSL_get_wbio(tls: SslPtr): BIO {.cdecl, importc, dynlib: DLLSSLName.}
+
+  proc drainOutput(output: BIO, data: var string) =
+    var offset = data.len
+    data.setLen(offset + bioCtrlPending(output).int)
+    while offset < data.len:
+      let count = bioRead(output, cast[cstring](addr data[offset]), (data.len - offset).cint)
+      if count <= 0:
+        raise newException(MailTlsError, "Could not read TLS shutdown output")
+      offset += count
+
+  proc shutdownOutput(tls: SslPtr): string =
+    # asyncnet owns both BIOs. Copy ciphertext before yielding to the dispatcher.
+    let output = SSL_get_wbio(tls)
+    if output == nil:
+      raise newException(MailTlsError, "Missing TLS output buffer")
+    # Allow one retry only if draining the memory BIO made room to write.
+    for attempt in 1..2:
+      ErrClearError()
+      let status = SSL_shutdown(tls)
+      # Zero means our alert is ready. Only negative results take SSL_get_error.
+      let error = if status < 0: SSL_get_error(tls, status) else: SSL_ERROR_NONE
+      if error notin [SSL_ERROR_NONE, SSL_ERROR_WANT_READ, SSL_ERROR_WANT_WRITE]:
+        raise newException(MailTlsError, "TLS shutdown failed")
+      let previous = result.len
+      output.drainOutput(result)
+      if error != SSL_ERROR_WANT_WRITE:
+        if result.len > 0 and (SSL_get_shutdown(tls) and SSL_SENT_SHUTDOWN) != 0:
+          return
+        break
+      if result.len == previous: break
+    raise newException(MailTlsError, "Incomplete TLS shutdown")
+
+  proc finishTls(stream: MailStream) {.async.} =
+    try:
+      discard stream.session.waitMs(stream.limits.readTimeoutMs)
+      let data = shutdownOutput(stream.socket.sslHandle)
+      # AsyncFD.send retains the string and handles partial writes. Disable
+      # SafeDisconn so a failed write cannot look like successful delivery.
+      let fd = AsyncFD(stream.socket.getFd())
+      waitWithinBudget(stream, stream.limits.readTimeoutMs, fd.send(data, {}))
+    except CatchableError as failure:
+      try: stream.socket.close()
+      except CatchableError: discard
+      raise failure
+    stream.socket.close()
 
   when not declared(X509_check_ip_asc):
     proc X509_check_ip_asc(cert: PX509, address: cstring, flags: cuint): cint
@@ -62,6 +121,20 @@ when defined(ssl) and not defined(nimDisableCertificateValidation):
     if matches != 1:
       raise newException(MailTlsError, "Server certificate identity mismatch")
 
+proc shutdown*(stream: MailStream): Future[void] =
+  ## After a complete final reply, flush our TLS alert without waiting for
+  ## the peer's alert. Concurrent callers share the same bounded write.
+  if stream != nil and stream.shutdownFuture != nil:
+    return stream.shutdownFuture
+  when defined(ssl) and not defined(nimDisableCertificateValidation):
+    if stream.isOpen and stream.verified:
+      stream.ready = false
+      stream.shutdownFuture = stream.finishTls()
+      return stream.shutdownFuture
+  stream.close()
+  result = newFuture[void]("MailStream.shutdown")
+  result.complete()
+
 proc validateTlsMode*(implicit, upgrade: bool) =
   if implicit and upgrade:
     raise newException(ValueError, "Choose one TLS mode")
@@ -70,8 +143,7 @@ proc validateTlsMode*(implicit, upgrade: bool) =
       raise newException(MailTlsError, "Build lacks verified TLS support")
 
 proc requireTls*(stream: MailStream) =
-  if not stream.isOpen:
-    raise newException(IncompleteResponseError, "mail connection closed")
+  stream.requireOpen()
   if not stream.verified:
     raise newException(MailTlsError, "Authentication requires verified TLS")
 
@@ -106,6 +178,8 @@ proc verifiedTls(stream: MailStream, host, caFile: string, port: Option[Port]) {
 
 proc open*(stream: MailStream, host: string, port: Port, useSsl: bool,
            caFile: string) {.async.} =
+  if stream.shutdownFuture != nil or stream.socket.isClosed:
+    raise newException(IncompleteResponseError, "mail connection closed")
   if useSsl:
     await stream.verifiedTls(host, caFile, some(port))
   else:
@@ -113,11 +187,11 @@ proc open*(stream: MailStream, host: string, port: Port, useSsl: bool,
     stream.ready = true
 
 proc upgrade*(stream: MailStream, host, caFile: string): Future[void] =
+  stream.requireOpen()
   stream.verifiedTls(host, caFile, none(Port))
 
 proc send*(stream: MailStream, data: string) {.async.} =
-  if not stream.isOpen:
-    raise newException(IncompleteResponseError, "mail connection closed")
+  stream.requireOpen()
   timed(stream, stream.limits.readTimeoutMs, stream.socket.send(data))
 
 proc refill(stream: MailStream) {.async.} =
@@ -134,6 +208,7 @@ type LineObserver* = proc(line: string, first: int) {.closure, gcsafe.}
 
 proc readLine*(stream: MailStream, maximum = high(int),
                observe: LineObserver = nil): Future[string] {.async.} =
+  stream.requireOpen()
   while true:
     if stream.offset == stream.buffer.len:
       await stream.refill()
@@ -154,6 +229,7 @@ proc readLine*(stream: MailStream, maximum = high(int),
       return
 
 proc readBytes*(stream: MailStream, size: int): Future[string] {.async.} =
+  stream.requireOpen()
   while result.len < size:
     if stream.offset == stream.buffer.len:
       await stream.refill()

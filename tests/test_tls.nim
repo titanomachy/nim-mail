@@ -312,7 +312,8 @@ when defined(ssl) and not defined(nimDisableCertificateValidation):
             expect MailTimeoutError:
               discard run(client.connect(if upgrade: "local" else: ""))
 
-  import std/openssl
+  import std/[atomics, openssl]
+  import nim_mail/private/transport
   from std/nativesockets import osInvalidSocket
 
   type ClientEnding = enum notify, bareTcp, extraData, stalled
@@ -380,6 +381,48 @@ when defined(ssl) and not defined(nimDisableCertificateValidation):
         probeLogout(newImapClient)
         probeLogout(newAsyncImapClient)
     shutdownControls()
+    suite "MailStream shutdown":
+      for serverFirst in [false, true]:
+        test (if serverFirst: "server sends first" else: "client sends first"):
+          var sent: Atomic[bool]
+          var script = @[startTls(directory / "valid.pem", directory / "server.key"),
+                         reply("done\r\n")]
+          if serverFirst: script.add sendTlsShutdown(sent)
+          script.add expectTlsShutdown()
+          withServer(script, port):
+            let stream = newMailStream(MailLimits(), Loopback)
+            defer: stream.close()
+            waitFor stream.open(Loopback, port, true, directory / "trusted.pem")
+            check waitFor(stream.readLine()) == "done"
+            if serverFirst:
+              for attempt in 1..100:
+                if sent.load(): break
+                sleep(10)
+              require sent.load()
+            let pending = stream.shutdown()
+            check not stream.isOpen
+            let repeated = stream.shutdown()
+            check repeated == pending
+            check stream.send("extra").failed
+            check stream.readLine().failed
+            stream.close()
+            waitFor pending
+            waitFor repeated
+            waitFor stream.shutdown()
+      test "plaintext closes directly and rejects buffered reads and new writes":
+        withServer([reply("done\r\nextra\r\n"), expectDisconnect()], port):
+          let stream = newMailStream(MailLimits(), Loopback)
+          defer: stream.close()
+          waitFor stream.open(Loopback, port, false, "")
+          check waitFor(stream.readLine()) == "done"
+          waitFor stream.shutdown()
+          expect IncompleteResponseError:
+            discard waitFor stream.readLine()
+          expect IncompleteResponseError:
+            discard waitFor stream.readBytes(1)
+          expect IncompleteResponseError:
+            waitFor stream.send("extra")
+
     let logPath = directory / "client.log"
     let logger = newFileLogger(logPath)
     defer: logger.file.close()

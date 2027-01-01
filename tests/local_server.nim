@@ -1,6 +1,6 @@
 ## One scripted loopback connection per test. The server runs independently
 ## so blocking clients and async clients can use the same scripts.
-import std/[net, os]
+import std/[atomics, net, os]
 from std/nativesockets import selectRead, selectWrite, setBlocking
 
 const
@@ -8,11 +8,12 @@ const
   TimeoutMs = 3000
 
 type
-  Action = enum sendBytes, readCommand, readData, delay, disconnect, readEof, readTlsShutdown, handshake, expectRejection
+  Action = enum sendBytes, readCommand, readData, delay, disconnect, readEof, sendTlsShutdown, readTlsShutdown, handshake, expectRejection
   Step* = object
     action: Action
     data, key: string
     milliseconds: Natural
+    sent: ptr Atomic[bool]
 
   Session = object
     listener: Socket
@@ -42,6 +43,10 @@ func expectDisconnect*(withinMs: Positive = TimeoutMs): Step =
 
 when defined(ssl):
   import std/[monotimes, openssl, times]
+
+  proc sendTlsShutdown*(sent: var Atomic[bool]): Step =
+    ## Signal the client only after the server has sent its alert.
+    Step(action: sendTlsShutdown, sent: addr sent)
 
   func expectTlsShutdown*(withinMs: Positive = TimeoutMs): Step =
     ## Require a peer close_notify without intervening application bytes.
@@ -114,6 +119,14 @@ proc serve(session: ptr Session) {.thread.} =
       of readEof:
         if peer.recv(1, step.milliseconds) != "":
           raise newException(IOError, "Expected client disconnect")
+      of sendTlsShutdown:
+        when defined(ssl):
+          ErrClearError()
+          if not peer.isSsl or SSL_shutdown(peer.sslHandle) < 0:
+            raise newException(IOError, "Server TLS shutdown failed")
+          step.sent[].store(true)
+        else:
+          raise newException(IOError, "TLS server requires -d:ssl")
       of readTlsShutdown:
         when defined(ssl):
           peer.readCloseNotify(step.milliseconds)

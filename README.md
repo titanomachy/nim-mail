@@ -183,6 +183,15 @@ The tests use the OpenSSL command-line tools to create temporary certificates.
 Both suites check that the loopback server accepts a TLS `close_notify` and
 rejects bare TCP EOF, extra application bytes and a silent client.
 
+The [transport example](examples/local_tls_shutdown.nim) checks that the
+loopback server receives the alert after a complete reply. The private
+`MailStream` waits for the write within the remaining session budget.
+The protocol clients still use their existing cleanup paths.
+
+```sh
+nim c -r -d:ssl --outdir:build examples/local_tls_shutdown.nim
+```
+
 The [verified TLS example](examples/verified_tls.nim) shows how to wait for
 the IMAP LOGOUT reply. To check what the server receives after that reply,
 run the separate loopback probe.
