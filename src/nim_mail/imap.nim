@@ -150,6 +150,24 @@ proc parseSearchResponse*(line: string): SearchResult =
     if p.len > 0:
       result.add(parseIdentifier(p))
 
+proc takeQuoted(data: string, offset: var int): string =
+  inc offset
+  while offset < data.len:
+    case data[offset]
+    of '"':
+      inc offset
+      return
+    of '\\':
+      inc offset
+      if offset >= data.len or data[offset] notin {'"', '\\'}:
+        raise newImapError("Invalid IMAP escape")
+    of '\r', '\n', '\0':
+      raise newImapError("Invalid quoted IMAP value")
+    else: discard
+    result.add(data[offset])
+    inc offset
+  raise newImapError("Unterminated quoted IMAP value")
+
 proc parseMailboxListLine*(line: string): MailboxInfo =
   ## Parse `LIST (\HasNoChildren) "." "INBOX"` or `LIST (\HasNoChildren) "." INBOX`
   var s = line
@@ -165,20 +183,20 @@ proc parseMailboxListLine*(line: string): MailboxInfo =
     result.flags = parseFlags(s[flagStart..flagEnd])
     s = s[flagEnd + 1..^1].strip()
 
-  # Parse delimiter
-  let parts = s.split(' ', maxsplit = 1)
-  if parts.len >= 1:
-    var delim = parts[0].strip()
-    if delim.cmpIgnoreCase("NIL") == 0:
-      result.delimiter = ""
-    else:
-      result.delimiter = delim.strip(chars = {'"'})
-
-  # Parse name
-  if parts.len >= 2:
-    var name = parts[1].strip()
-    name = name.strip(chars = {'"'})
-    result.name = name
+  var offset = 0
+  if s.startsWith('"'):
+    result.delimiter = takeQuoted(s, offset)
+  elif s.startsIgnoreCase("NIL "):
+    offset = 3
+  else:
+    raise newImapError("Invalid LIST delimiter")
+  if offset >= s.len or s[offset] != ' ':
+    raise newImapError("Missing LIST mailbox")
+  while offset < s.len and s[offset] == ' ': inc offset
+  if offset < s.len and s[offset] == '"':
+    result.name = takeQuoted(s, offset)
+  else:
+    result.name = s[offset..^1]
 
 proc parseMailboxList*(lines: seq[string]): seq[MailboxInfo] =
   for line in lines:
@@ -209,9 +227,9 @@ proc parseSelectResponse*(lines: seq[string]): MailboxStatus =
     elif upper.startsWith("OK [UIDNEXT "):
       let s = stripped[12..^1]
       let bracket = s.find(']')
-      if bracket > 0:
-        try: result.uidNext = parseInt(s[0..bracket - 1])
-        except ValueError: discard
+      if bracket < 0:
+        raise newImapError("Malformed UIDNEXT")
+      result.uidNext = parseIdentifier(s[0..<bracket])
     elif upper.startsWith("OK [UIDVALIDITY "):
       let s = stripped[16..^1]
       let bracket = s.find(']')
@@ -243,24 +261,6 @@ proc takeLiteral(data: string, offset: var int): string =
     raise newException(IncompleteResponseError, "Incomplete FETCH literal")
   offset = start + size
   result = data[start..<offset]
-
-proc takeQuoted(data: string, offset: var int): string =
-  inc offset
-  while offset < data.len:
-    case data[offset]
-    of '"':
-      inc offset
-      return
-    of '\\':
-      inc offset
-      if offset >= data.len or data[offset] notin {'"', '\\'}:
-        raise newImapError("Invalid FETCH escape")
-    of '\r', '\n', '\0':
-      raise newImapError("Invalid quoted FETCH value")
-    else: discard
-    result.add(data[offset])
-    inc offset
-  raise newImapError("Unterminated quoted FETCH value")
 
 proc takeAtom(data: string, offset: var int): string =
   let start = offset
@@ -489,8 +489,13 @@ template beginOperation(client: untyped) =
   client.busy = true
   defer: client.busy = false
 
+proc validateCommand(command: string) =
+  if command.find({'\r', '\n', '\0'}) >= 0:
+    raise newException(ValueError, "IMAP command contains CR, LF or NUL")
+
 proc sendCommand(client: ImapClient | AsyncImapClient,
                  command: string): Future[ImapResponse] {.multisync.} =
+  validateCommand(command)
   let tag = client.nextTag()
   runIo(client, client.stream.send(tag & " " & command & "\r\n"))
   result = await client.readResponse(tag)
@@ -538,6 +543,9 @@ proc connect*(client: ImapClient | AsyncImapClient) {.multisync.} =
   runIo(client, client.stream.open(client.host, client.port, client.useSsl, client.caFile))
   client.capabilities.setLen(0)
   let greeting = runIo(client, client.stream.readLine())
+  if greeting.cmpIgnoreCase("* BYE") == 0 or greeting.startsIgnoreCase("* BYE "):
+    client.stream.close()
+    raise newImapError("IMAP server refused connection")
   if not greeting.startsWith("* "):
     client.stream.close()
     raise newImapError("Invalid IMAP greeting")
@@ -684,37 +692,47 @@ proc lsub*(client: ImapClient | AsyncImapClient,
   let resp = await client.sendCommandChecked("LSUB " & reference & " " & pattern)
   result = parseMailboxList(resp.untagged)
 
-proc status*(client: ImapClient | AsyncImapClient,
-             mailbox: string,
-             items: openArray[string]): Future[MailboxStatus] {.multisync.} =
-  let itemStr = "(" & items.join(" ") & ")"
+proc statusCommand(client: ImapClient | AsyncImapClient,
+                   mailbox, itemStr: string): Future[MailboxStatus] {.multisync.} =
   let resp = await client.sendCommandChecked("STATUS " & mailbox & " " & itemStr)
   result.name = mailbox
   for line in resp.untagged:
     if line.startsIgnoreCase("STATUS "):
-      let parenStart = line.find('(')
-      if parenStart >= 0:
-        let data = line[parenStart + 1..^2]
-        let parts = data.split(' ')
-        var i = 0
-        while i < parts.len - 1:
-          case parts[i].toUpperAscii()
-          of "MESSAGES":
-            try: result.exists = parseInt(parts[i + 1])
-            except ValueError: discard
-          of "RECENT":
-            try: result.recent = parseInt(parts[i + 1])
-            except ValueError: discard
-          of "UNSEEN":
-            try: result.unseen = parseInt(parts[i + 1])
-            except ValueError: discard
-          of "UIDNEXT":
-            try: result.uidNext = parseInt(parts[i + 1])
-            except ValueError: discard
-          of "UIDVALIDITY":
-            result.uidValidity = parseIdentifier(parts[i + 1])
-          else: discard
-          i += 2
+      let parenStart = line.rfind('(')
+      if parenStart < 0 or not line.endsWith(')'):
+        raise newImapError("Malformed STATUS list")
+      let parts = line[parenStart + 1..^2].splitWhitespace()
+      if parts.len mod 2 != 0:
+        raise newImapError("Missing STATUS value")
+      var i = 0
+      while i < parts.len - 1:
+        case parts[i].toUpperAscii()
+        of "MESSAGES":
+          try: result.exists = parseInt(parts[i + 1])
+          except ValueError: discard
+        of "RECENT":
+          try: result.recent = parseInt(parts[i + 1])
+          except ValueError: discard
+        of "UNSEEN":
+          try: result.unseen = parseInt(parts[i + 1])
+          except ValueError: discard
+        of "UIDNEXT":
+          result.uidNext = parseIdentifier(parts[i + 1])
+        of "UIDVALIDITY":
+          result.uidValidity = parseIdentifier(parts[i + 1])
+        else: discard
+        i += 2
+
+# Materialize openArray arguments before entering an async iterator.
+proc status*(client: ImapClient, mailbox: string,
+             items: openArray[string]): MailboxStatus =
+  ## Query mailbox counters. Malformed lists and identifiers raise ImapError.
+  client.statusCommand(mailbox, "(" & items.join(" ") & ")")
+
+proc status*(client: AsyncImapClient, mailbox: string,
+             items: openArray[string]): Future[MailboxStatus] =
+  ## Query mailbox counters asynchronously.
+  client.statusCommand(mailbox, "(" & items.join(" ") & ")")
 
 proc create*(client: ImapClient | AsyncImapClient,
              mailbox: string) {.multisync.} =
@@ -768,28 +786,54 @@ proc expunge*(client: ImapClient | AsyncImapClient) {.multisync.} =
   discard await client.sendCommandChecked("EXPUNGE")
 
 proc appendCommand(client: ImapClient | AsyncImapClient,
-                   cmd, message: string) {.multisync.} =
+                   cmd, message: string): Future[void] {.multisync.} =
   beginOperation(client)
+  validateCommand(cmd)
+  let stream = client.stream
+  let budget = stream.responseBudget()
+  if message.len > budget.message:
+    raise newException(MessageTooLargeError, "APPEND exceeds message limit")
   let tag = client.nextTag()
-  runIo(client, client.stream.send(tag & " " & cmd & "\r\n"))
-  # Wait for continuation response (+)
-  let contLine = runIo(client, client.stream.readLine())
-  if not contLine.startsWith("+"):
-    raise newImapError("Expected IMAP continuation")
-  # Send the message data
-  runIo(client, client.stream.send(message & "\r\n"))
-  let resp = await client.readResponse(tag)
-  if resp.kind != irkOk:
-    raise newImapError("IMAP APPEND failed")
+  var sent = false
+  var response: ImapResponse
+  try:
+    runIo(client, stream.send(tag & " " & cmd & "\r\n"))
+    while true:
+      let line = runIo(client, stream.readResponseLine(budget))
+      if line.startsWith(tag & " "):
+        response = taggedResponse(line, tag)
+        if not sent and response.kind == irkOk:
+          raise newImapError("Premature APPEND completion")
+        break
+      if line.cmpIgnoreCase("* BYE") == 0 or line.startsIgnoreCase("* BYE "):
+        raise newImapError("Server closed during APPEND")
+      if line.startsWith("* "): continue
+      if sent or (line != "+" and not line.startsWith("+ ")):
+        raise newImapError("Unexpected APPEND response")
+      runIo(client, stream.send(message & "\r\n"))
+      sent = true
+  except CatchableError:
+    stream.close()
+    raise
+  # Tagged NO/BAD ends the exchange without losing synchronization.
+  response.checkSuccess()
 
-proc append*(client: ImapClient | AsyncImapClient,
-             mailbox: string, message: string,
-             flags: openArray[string] = []): auto =
-  var cmd = "APPEND " & mailbox
+func appendHeader(mailbox: string, size: int, flags: openArray[string]): string =
+  result = "APPEND " & mailbox
   if flags.len > 0:
-    cmd.add(" (" & flags.join(" ") & ")")
-  cmd.add(" {" & $message.len & "}")
-  client.appendCommand(cmd, message)
+    result.add(" (" & flags.join(" ") & ")")
+  result.add(" {" & $size & "}")
+
+proc append*(client: ImapClient, mailbox, message: string,
+             flags: openArray[string] = []): void =
+  ## Store raw message bytes after continuation. Reject unsafe headers and
+  ## messages exceeding maxMessageBytes before writing the command.
+  client.appendCommand(appendHeader(mailbox, message.len, flags), message)
+
+proc append*(client: AsyncImapClient, mailbox, message: string,
+             flags: openArray[string] = []): Future[void] =
+  ## Store raw message bytes asynchronously under the same APPEND limits.
+  client.appendCommand(appendHeader(mailbox, message.len, flags), message)
 
 proc noop*(client: ImapClient | AsyncImapClient) {.multisync.} =
   discard await client.sendCommandChecked("NOOP")

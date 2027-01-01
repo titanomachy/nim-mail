@@ -60,6 +60,9 @@ mailbox arguments, sequence sets and search expressions. The higher-level
 | `connect(client)` | Connect to server, read greeting, extract capabilities |
 | `close(client)` | Gracefully disconnect (sends LOGOUT if connected) |
 
+A BYE greeting closes the stream and raises `ImapError`. Both OK and PREAUTH
+greetings can supply capabilities.
+
 ### Authentication
 
 | Proc | Returns | Description |
@@ -91,6 +94,10 @@ never repeats LOGOUT. Await either call on an async client.
 | `subscribe(client, mailbox)` | - | Subscribe to a mailbox |
 | `unsubscribe(client, mailbox)` | - | Unsubscribe from a mailbox |
 
+LIST and LSUB decode escaped quotes and backslashes in quoted names and
+preserve a space delimiter. STATUS accepts quoted mailbox names containing
+parentheses. An incomplete STATUS list or invalid UIDNEXT raises `ImapError`.
+
 ### Message operations
 
 | Proc | Returns | Description |
@@ -103,6 +110,13 @@ never repeats LOGOUT. Await either call on an async client.
 | `append(client, mailbox, message, flags)` | - | Append a message to a mailbox |
 | `closeMailbox(client)` | - | Close selected mailbox and expunge \Deleted messages |
 | `noop(client)` | - | Keep-alive / poll for server updates |
+
+Command headers containing CR, LF or NUL raise `ValueError` before transmission.
+APPEND treats the message as a separate literal. It raises `MessageTooLargeError`
+before sending the header if the message exceeds `maxMessageBytes`. The client
+waits through unsolicited updates for the continuation before sending the
+literal. A tagged refusal leaves the connection usable. Unexpected framing
+closes it. See the [loopback example](../examples/local_greetings.nim).
 
 ### UID commands
 

@@ -510,3 +510,84 @@ template responseBounds(imapClient, popClient, smtpClient: untyped) =
 
 responseBounds(newImapClient, newPop3Client, newSmtpClient)
 responseBounds(newAsyncImapClient, newAsyncPop3Client, newAsyncSmtpClient)
+
+template mailboxTests(constructor: untyped) =
+  suite astToStr(constructor) & " mailbox commands":
+    test "BYE closes the connection during greeting":
+      withServer([reply("* bye unavailable\r\n"), expectDisconnect()], port):
+        let client = constructor(Loopback, port)
+        expect ImapError: runClientCall(client.connect())
+
+    test "reject unsafe headers and oversized literals before allocating a tag":
+      withServer([reply("* PREAUTH ready\r\n"),
+                  expectCommand("A1 APPEND INBOX {4}"),
+                  reply("* 1 EXISTS\r\n* 2 EXISTS\r\n+ ready\r\n"),
+                  expectCommand("a"), expectCommand("b"),
+                  reply("A1 OK stored\r\n"),
+                  expectCommand("A2 LOGOUT"), reply("A2 OK bye\r\n")], port):
+        let client = constructor(Loopback, port, limits = MailLimits(maxMessageBytes: 4))
+        defer: runClientCall(client.close())
+        runClientCall(client.connect())
+        for control in ["\r", "\n", "\0", "\r\n"]:
+          expect ValueError: discard runClientCall(client.search("ALL" & control))
+          expect ValueError: runClientCall(client.append("box" & control, "x"))
+          expect ValueError: runClientCall(client.append("box", "x", [control]))
+        expect MessageTooLargeError: runClientCall(client.append("INBOX", "12345"))
+        runClientCall(client.append("INBOX", "a\r\nb"))
+
+    test "LIST decodes a quoted delimiter and mailbox":
+      withServer([reply("* OK ready\r\n"), expectCommand("A1 LIST \"\" \"*\""),
+                  reply("* LIST () \" \" \"a\\\"b\\\\c\"\r\nA1 OK done\r\n"),
+                  expectCommand("A2 LOGOUT"), reply("A2 OK bye\r\n")], port):
+        let client = constructor(Loopback, port)
+        defer: runClientCall(client.close())
+        runClientCall(client.connect())
+        let boxes = runClientCall(client.list())
+        require boxes.len == 1
+        check boxes[0].delimiter == " "
+        check boxes[0].name == "a\"b\\c"
+
+    test "APPEND shares one reply budget across continuation":
+      withServer([reply("* OK ready\r\n"), expectCommand("A1 APPEND INBOX {1}"),
+                  reply("* 1 EXISTS\r\n+ ready\r\n"), expectCommand("x"),
+                  reply("A1 OK stored\r\n"), expectDisconnect()], port):
+        let client = constructor(Loopback, port, limits = MailLimits(maxMetadataBytes: 32))
+        runClientCall(client.connect())
+        expect MessageTooLargeError: runClientCall(client.append("INBOX", "x"))
+
+    test "APPEND refusal leaves a synchronized connection":
+      withServer([reply("* OK ready\r\n"), expectCommand("A1 APPEND INBOX {1}"),
+                  reply("A1 NO denied\r\n"), expectCommand("A2 LOGOUT"),
+                  reply("A2 OK bye\r\n")], port):
+        let client = constructor(Loopback, port)
+        defer: runClientCall(client.close())
+        runClientCall(client.connect())
+        expect ImapError: runClientCall(client.append("INBOX", "x"))
+
+    test "APPEND closes on unexpected replies before or after continuation":
+      for response in ["A1 OK early", "A2 NO wrong tag", "* BYE closing", "+ bad"]:
+        var script = @[reply("* OK ready\r\n"), expectCommand("A1 APPEND INBOX {1}")]
+        if response == "+ bad":
+          script.add([reply("+ ready\r\n"), expectCommand("x")])
+        script.add([reply(response & "\r\n"), expectDisconnect()])
+        withServer(script, port):
+          let client = constructor(Loopback, port)
+          runClientCall(client.connect())
+          expect ImapError: runClientCall(client.append("INBOX", "x"))
+
+    test "STATUS uses the final list and validates UIDNEXT":
+      for data in ["UIDNEXT 42)", "UIDNEXT 42", "UIDNEXT 0)", "UIDNEXT 4294967296)"]:
+        withServer([reply("* OK ready\r\n"), expectCommand("A1 STATUS \"a(b\" (UIDNEXT)"),
+                    reply("* STATUS \"a(b\" (" & data & "\r\nA1 OK done\r\n"),
+                    expectCommand("A2 LOGOUT"), reply("A2 OK bye\r\n")], port):
+          let client = constructor(Loopback, port)
+          defer: runClientCall(client.close())
+          runClientCall(client.connect())
+          if data == "UIDNEXT 42)":
+            let info = runClientCall(client.status("\"a(b\"", ["UIDNEXT"]))
+            check info.uidNext == 42
+          else:
+            expect ImapError: discard runClientCall(client.status("\"a(b\"", ["UIDNEXT"]))
+
+mailboxTests(newImapClient)
+mailboxTests(newAsyncImapClient)

@@ -4,11 +4,18 @@ import nim_mail
 import ../tests/local_server
 
 withServer([reply("* OK [CAPABILITY IMAP4rev1] ready\r\n"),
-            expectCommand("A1 LOGOUT"), reply("* BYE\r\nA1 OK done\r\n")], port):
+            expectCommand("A1 APPEND INBOX {6}"),
+            reply("* 1 EXISTS\r\n+ ready\r\n"), expectCommand("sample"),
+            reply("A1 OK stored\r\n"),
+            expectCommand("A2 STATUS INBOX (UIDNEXT)"),
+            reply("* STATUS INBOX (UIDNEXT 3)\r\nA2 OK done\r\n"),
+            expectCommand("A3 LOGOUT"), reply("* BYE\r\nA3 OK done\r\n")], port):
   let client = newImapClient(Loopback, port)
   defer: client.close()
   client.connect()
   echo "IMAP capabilities: ", client.capabilities
+  client.append("INBOX", "sample")
+  echo "Next predicted UID: ", client.status("INBOX", ["UIDNEXT"]).uidNext
 
 withServer([reply("+O"), pauseMs(5), reply("K ready\r\n"),
             expectCommand("QUIT"), reply("+OK bye\r\n")], port):

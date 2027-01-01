@@ -220,3 +220,16 @@ suite "Strict FETCH syntax":
       "1 FETCH (BODY[HEADER.FIELDS (DATE FROM)] {1}\r\nx BODY[] \"all\" BODY[TEXT] \"part\" UID 7)")
     check item.uid == 7
     check item.body == "all"
+
+suite "Mailbox response syntax":
+  test "space delimiter and escaped mailbox characters":
+    let mailbox = parseMailboxListLine("LIST () \" \" \"a\\\"b\\\\c\"")
+    check mailbox.delimiter == " "
+    check mailbox.name == "a\"b\\c"
+
+  test "invalid UIDNEXT cannot become a mailbox identifier":
+    for value in ["0", "01", "-1", "4294967296", ""]:
+      expect ImapError:
+        discard parseSelectResponse(@["OK [UIDNEXT " & value & "] predicted"])
+    expect ImapError:
+      discard parseSelectResponse(@["OK [UIDNEXT 42"])

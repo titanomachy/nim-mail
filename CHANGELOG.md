@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### IMAP command safety and mailbox parsing
+
+- Reject CR, LF and NUL in command headers and close on BYE greetings.
+- Check APPEND size before transmission, accept unsolicited updates before
+  continuation and close on lost synchronization. Document both return types.
+- Decode quoted LIST names and space delimiters, handle parentheses in STATUS
+  mailbox names and reject incomplete lists and invalid UIDNEXT values.
+- Cover parser boundaries and both client APIs with loopback tests and an
+  APPEND and STATUS example.
+
 ### Transport bounds, TLS diagnostics and API consistency
 
 - Added `MailLimits.maxMetadataBytes` (1 MiB by default) for greetings and
