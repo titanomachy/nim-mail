@@ -27,6 +27,25 @@ suite "parseResponse":
     check r.ok == false
     check r.message == "something unexpected"
 
+  test "only a space separates a status token from its message":
+    for line in ["-ERROR", "-ERR\tdetail", "+OKAY"]:
+      check parseResponse(line) == Pop3Response(ok: false, message: line)
+
+suite "POP3 metadata":
+  test "accept repeated whitespace and ignore trailing commentary":
+    check parseStat("  2  \t30 bytes") == MessageStat(count: 2, size: 30)
+    check parseMessageInfo("1\t  30 ") == MessageInfo(id: 1, size: 30)
+    check parseMessageUid(" 1   abc ") == MessageUid(id: 1, uid: "abc")
+
+  test "missing fields and invalid or overflowing numbers raise Pop3Error":
+    for line in ["", "  ", "1 ", "bad 2", "-1 2", "1_0 2", $high(int) & "0 2"]:
+      expect Pop3Error: discard parseStat(line)
+      expect Pop3Error: discard parseMessageInfo(line)
+      expect Pop3Error: discard parseMessageUid(line)
+    for line in ["1 bad", "1 -2", "1 " & $high(int) & "0"]:
+      expect Pop3Error: discard parseStat(line)
+      expect Pop3Error: discard parseMessageInfo(line)
+
 suite "parseStat":
   test "normal stat":
     let s = parseStat("5 10240")

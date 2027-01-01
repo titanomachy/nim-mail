@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### POP3 parser hardening and argument validation
+
+- Preserve unknown status prefixes and accept repeated whitespace in STAT,
+  LIST and UIDL. Raise `Pop3Error` for missing fields and invalid numbers.
+- Reject message numbers below 1 and negative TOP line counts before sending.
+- Cover parser errors and both client APIs on loopback and demonstrate
+  STAT and UIDL in the local greetings example.
+
 ### IMAP IDLE TLS concurrency and cleanup safety
 
 - Serialize TLS reads and timed `DONE` writes while preserving split FETCH

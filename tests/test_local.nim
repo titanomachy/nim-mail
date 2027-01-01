@@ -202,6 +202,45 @@ proc messageScript(data: string): seq[Step] =
 
 template messageTests(label, constructor: untyped) =
   suite label:
+    test "malformed metadata leaves subsequent replies synchronized":
+      withServer([reply("+OK ready\r\n"),
+                  expectCommand("STAT"), reply("+OK 2\r\n"),
+                  expectCommand("LIST 1"), reply("+OK 1 bad\r\n"),
+                  expectCommand("UIDL 1"), reply("+OK 1\r\n"),
+                  expectCommand("LIST"), reply("+OK\r\n1\r\n2 5\r\n.\r\n"),
+                  expectCommand("UIDL"), reply("+OK\r\nbad id\r\n.\r\n"),
+                  expectCommand("STAT"), reply("+OK  1   5\r\n"),
+                  expectCommand("LIST 1"), reply("+OK 1\t 5\r\n"),
+                  expectCommand("UIDL 1"), reply("+OK 1   id\r\n"),
+                  expectCommand("QUIT"), reply("+OK bye\r\n")], port):
+        let client = constructor(Loopback, port)
+        defer: runClientCall(client.close())
+        runClientCall(client.connect())
+        expect Pop3Error: discard runClientCall(client.stat())
+        expect Pop3Error: discard runClientCall(client.list(1))
+        expect Pop3Error: discard runClientCall(client.uidl(1))
+        expect Pop3Error: discard runClientCall(client.list())
+        expect Pop3Error: discard runClientCall(client.uidl())
+        check runClientCall(client.stat()).size == 5
+        check runClientCall(client.list(1)).size == 5
+        check runClientCall(client.uidl(1)).uid == "id"
+
+    test "invalid arguments send nothing and TOP accepts zero lines":
+      withServer([reply("+OK ready\r\n"), expectCommand("TOP 1 0"),
+                  reply("+OK\r\nSubject: example\r\n.\r\n"),
+                  expectCommand("QUIT"), reply("+OK bye\r\n")], port):
+        let client = constructor(Loopback, port)
+        defer: runClientCall(client.close())
+        runClientCall(client.connect())
+        for number in [0, -1]:
+          expect ValueError: discard runClientCall(client.list(number))
+          expect ValueError: discard runClientCall(client.retr(number))
+          expect ValueError: runClientCall(client.dele(number))
+          expect ValueError: discard runClientCall(client.top(number, 0))
+          expect ValueError: discard runClientCall(client.uidl(number))
+        expect ValueError: discard runClientCall(client.top(1, -1))
+        check runClientCall(client.top(1, 0)) == "Subject: example"
+
     test "count unstuffed bytes, blank lines and CRLF up to 1 MiB":
       let body = ".\r\n\r\n" & repeat('x', MiB - 5)
       let script = messageScript("." & body & "\r\n.\r\n") &

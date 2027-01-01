@@ -63,6 +63,15 @@ waitFor main()
 
 ### Mailbox operations
 
+Message numbers start at 1. Use `top(msgNum, 0)` for headers only.
+Both clients raise `ValueError` before sending a command if the message
+number is below 1 or the requested line count is negative.
+
+STAT, LIST and UIDL accept repeated spaces and tabs between fields.
+Missing fields, nondecimal numbers and integer overflow raise `Pop3Error`.
+The parser preserves unknown status lines such as `-ERROR` in
+`Pop3Response.message`.
+
 | Proc | Returns | Description |
 |---|---|---|
 | `stat(client)` | `MessageStat` | Get message count and total size |

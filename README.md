@@ -9,6 +9,7 @@ or use one protocol module on its own.
 
 - **IMAP** can fetch the original message by UID without marking it as read.
 - **POP3** can list persistent message IDs and download messages or previews.
+  Message numbers start at 1. Use `top(1, 0)` for the first message’s headers.
 - **SMTP** reports the outcome for each recipient, including cases where the
   server may have accepted the message before the connection dropped.
 
@@ -166,7 +167,7 @@ servers or simulated time.
 
 | Example | What it demonstrates |
 | --- | --- |
-| [local_greetings](examples/local_greetings.nim) | IMAP APPEND and STATUS after greeting, plus async POP3 connect |
+| [local_greetings](examples/local_greetings.nim) | IMAP APPEND and STATUS after greeting, plus async POP3 STAT and UIDL |
 | [local_uid_sync](examples/local_uid_sync.nim) | Changed UIDVALIDITY and a missing message |
 | [local_idle](examples/local_idle.nim) | Stop IMAP IDLE early and receive a queued update after `DONE` |
 | [local_fetch](examples/local_fetch.nim) | A byte-for-byte IMAP FETCH across split reads |

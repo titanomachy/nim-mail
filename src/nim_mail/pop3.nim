@@ -61,11 +61,12 @@ proc newAsyncPop3Client*(host: string, port = Port(110),
 # ---------------------------------------------------------------------------
 
 proc parseResponse*(line: string): Pop3Response =
+  ## Preserve unknown status lines verbatim as unsuccessful replies.
   if line == "+OK" or line.startsWith("+OK "):
     result.ok = true
     if line.len > 3:
       result.message = line[4..^1]
-  elif line.startsWith("-ERR"):
+  elif line == "-ERR" or line.startsWith("-ERR "):
     result.ok = false
     if line.len > 4:
       result.message = line[5..^1]
@@ -73,17 +74,29 @@ proc parseResponse*(line: string): Pop3Response =
     result.ok = false
     result.message = line
 
+proc metadataFields(line: string): tuple[first, second: string] =
+  let fields = line.splitWhitespace(maxsplit = 2)
+  if fields.len < 2:
+    raise newPop3Error("Missing POP3 metadata field")
+  (fields[0], fields[1])
+
+proc metadataNumber(field: string): int =
+  if not field.allCharsInSet(Digits):
+    raise newPop3Error("Invalid POP3 metadata number")
+  try:
+    result = parseInt(field)
+  except ValueError:
+    raise newPop3Error("POP3 metadata number out of range")
+
 proc parseStat*(response: string): MessageStat =
-  let parts = response.split(' ')
-  if parts.len >= 2:
-    result.count = parseInt(parts[0])
-    result.size = parseInt(parts[1])
+  ## Parse the STAT count and size. Missing or invalid fields raise Pop3Error.
+  let (count, size) = metadataFields(response)
+  MessageStat(count: metadataNumber(count), size: metadataNumber(size))
 
 proc parseMessageInfo*(line: string): MessageInfo =
-  let parts = line.strip().split(' ')
-  if parts.len >= 2:
-    result.id = parseInt(parts[0])
-    result.size = parseInt(parts[1])
+  ## Parse a LIST entry. Missing or invalid fields raise Pop3Error.
+  let (id, size) = metadataFields(line)
+  MessageInfo(id: metadataNumber(id), size: metadataNumber(size))
 
 proc parseList*(lines: seq[string]): seq[MessageInfo] =
   for line in lines:
@@ -92,10 +105,9 @@ proc parseList*(lines: seq[string]): seq[MessageInfo] =
       result.add(parseMessageInfo(stripped))
 
 proc parseMessageUid*(line: string): MessageUid =
-  let parts = line.strip().split(' ')
-  if parts.len >= 2:
-    result.id = parseInt(parts[0])
-    result.uid = parts[1]
+  ## Parse a UIDL entry. Missing or invalid fields raise Pop3Error.
+  let (id, uid) = metadataFields(line)
+  MessageUid(id: metadataNumber(id), uid: uid)
 
 proc parseUidl*(lines: seq[string]): seq[MessageUid] =
   for line in lines:
@@ -226,6 +238,10 @@ proc apop*(client: Pop3Client | AsyncPop3Client,
 # TRANSACTION commands
 # ---------------------------------------------------------------------------
 
+func validateMessageNumber(msgNum: int) =
+  if msgNum < 1:
+    raise newException(ValueError, "POP3 message numbers start at 1")
+
 proc stat*(client: Pop3Client | AsyncPop3Client): Future[MessageStat] {.multisync.} =
   let resp = await client.sendCommandChecked("STAT")
   result = parseStat(resp.message)
@@ -236,6 +252,8 @@ proc list*(client: Pop3Client | AsyncPop3Client): Future[seq[MessageInfo]] {.mul
 
 proc list*(client: Pop3Client | AsyncPop3Client,
            msgNum: int): Future[MessageInfo] {.multisync.} =
+  ## A message number below 1 raises ValueError before transmission.
+  validateMessageNumber(msgNum)
   let resp = await client.sendCommandChecked("LIST " & $msgNum)
   result = parseMessageInfo(resp.message)
 
@@ -260,11 +278,15 @@ proc readMessage(stream: MailStream): Future[string] {.async.} =
 proc retr*(client: Pop3Client | AsyncPop3Client,
            msgNum: int): Future[string] {.multisync.} =
   ## Enforce maxMessageBytes on unstuffed content including internal CRLF.
+  ## A message number below 1 raises ValueError before transmission.
+  validateMessageNumber(msgNum)
   discard await client.sendCommandChecked("RETR " & $msgNum)
   result = runIo(client, client.stream.readMessage())
 
 proc dele*(client: Pop3Client | AsyncPop3Client,
            msgNum: int) {.multisync.} =
+  ## A message number below 1 raises ValueError before transmission.
+  validateMessageNumber(msgNum)
   discard await client.sendCommandChecked("DELE " & $msgNum)
 
 proc noop*(client: Pop3Client | AsyncPop3Client) {.multisync.} =
@@ -276,6 +298,11 @@ proc rset*(client: Pop3Client | AsyncPop3Client) {.multisync.} =
 proc top*(client: Pop3Client | AsyncPop3Client,
           msgNum, lines: int): Future[string] {.multisync.} =
   ## Enforce maxMessageBytes on unstuffed content including internal CRLF.
+  ## A message number below 1 raises ValueError before transmission.
+  ## Zero lines requests headers only. Negative counts raise ValueError.
+  validateMessageNumber(msgNum)
+  if lines < 0:
+    raise newException(ValueError, "POP3 TOP line count must be nonnegative")
   discard await client.sendCommandChecked("TOP " & $msgNum & " " & $lines)
   result = runIo(client, client.stream.readMessage())
 
@@ -285,6 +312,8 @@ proc uidl*(client: Pop3Client | AsyncPop3Client): Future[seq[MessageUid]] {.mult
 
 proc uidl*(client: Pop3Client | AsyncPop3Client,
            msgNum: int): Future[MessageUid] {.multisync.} =
+  ## A message number below 1 raises ValueError before transmission.
+  validateMessageNumber(msgNum)
   let resp = await client.sendCommandChecked("UIDL " & $msgNum)
   result = parseMessageUid(resp.message)
 
