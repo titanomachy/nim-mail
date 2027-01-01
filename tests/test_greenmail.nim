@@ -54,6 +54,36 @@ template roundTrip(user, smtpClient, imapClient, popClient: untyped) =
       check copiesMatch
       run(reader.quit())
 
+  test user & " IMAP IDLE reports a new delivery over verified TLS":
+    let reader = imapClient(host, imapPort, useSsl = true, caFile = ca)
+    defer: run(reader.close())
+    run reader.connect()
+    run reader.login(user, password)
+    discard run(reader.capability())
+    let before = run(reader.examine("INBOX")).exists
+    let address = user & "@example.test"
+    let sender = newAsyncSmtpClient(host, smtpPort, useSsl = true, caFile = ca)
+    defer: sender.close()
+    require (waitFor sender.connect()).code == 220
+    require (waitFor sender.ehlo("client.example.test")).code == 250
+    waitFor sender.authPlain(user, password)
+    let message = "From: " & address & "\r\nTo: " & address & "\r\nSubject: idle\r\n\r\nhello"
+    require (waitFor sender.beginEnvelope(message, address, @[address])).pending.isSome
+    proc deliver(smtp: AsyncSmtpClient): Future[SmtpDelivery] {.async.} =
+      await sleepAsync(150)
+      return await smtp.sendData()
+    var changed = false
+    proc receive(update: string): bool =
+      if update.toUpperAscii == $(before + 1) & " EXISTS": changed = true
+      not changed
+    let pending = deliver(sender)
+    run reader.idle(3_000, receive)
+    check (waitFor pending).recipients[0].outcome == deliveryAccepted
+    check changed
+    check run(reader.uidSearch("ALL")).len == before + 1
+    check (waitFor sender.quit()).code == 221
+    run reader.logout()
+
 suite "GreenMail interoperability":
   roundTrip("blocking", newSmtpClient, newImapClient, newPop3Client)
   roundTrip("async", newAsyncSmtpClient, newAsyncImapClient, newAsyncPop3Client)

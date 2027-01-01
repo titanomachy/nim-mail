@@ -85,6 +85,9 @@ compare the bytes with POP3S retrieval. GreenMail adds routing headers
 and consumes the final DATA line ending. The test checks the original
 headers and body, including lines beginning with dots. It also requires
 SMTP 221 on QUIT and explicit IMAP LOGOUT and POP3 QUIT to finish.
+Both IMAP clients also listen with IDLE while a separate SMTP connection
+delivers a message. The test checks the pushed EXISTS count and runs a UID
+search on the same IMAP connection after DONE.
 
 The launcher stops the in-memory server and removes its temporary keys
 on exit. The JAR and compiled test remain in `build/` for reuse.

@@ -6,6 +6,7 @@ IMAP (Internet Message Access Protocol v4rev1, [RFC 3501](https://www.rfc-editor
 Compile with `nim c -d:ssl` and supply your server and account details.
 
 For a read-only mirror, start with [UID synchronization](#read-only-synchronization).
+Use [IDLE](#live-mailbox-updates) to receive changes while the mailbox is open.
 For individual messages, see [reading the original message](#reading-the-original-message).
 
 ## Blocking client
@@ -80,6 +81,7 @@ never repeats LOGOUT. Await either call on an async client.
 |---|---|---|
 | `select(client, mailbox)` | `MailboxStatus` | Open mailbox for read/write |
 | `examine(client, mailbox)` | `MailboxStatus` | Open mailbox read-only |
+| `idle(client, durationMs, onUpdate)` | - | Listen for changes until the interval ends or the handler requests a stop |
 | `list(client, reference, pattern)` | `seq[MailboxInfo]` | List mailboxes matching pattern |
 | `lsub(client, reference, pattern)` | `seq[MailboxInfo]` | List subscribed mailboxes |
 | `status(client, mailbox, items)` | `MailboxStatus` | Get mailbox status without selecting |
@@ -114,6 +116,63 @@ UIDs identify messages within a mailbox while UIDVALIDITY stays the same.
 | `uidSearch(client, criteria)` | `SearchResult` | Search by UID |
 | `uidStore(client, sequence, action, flags)` | `ImapResponse` | Modify flags by UID |
 | `uidCopy(client, sequence, mailbox)` | - | Copy by UID |
+
+### Live mailbox updates
+
+After login, open a mailbox with `examine`, `examineUids` or `select`.
+The blocking and async clients both call your handler as updates arrive.
+Return `true` to keep listening or `false` to ask the client to send `DONE`.
+This example waits up to one minute for the message count to change.
+
+```nim
+import nim_mail/imap
+import std/[net, strutils, terminal]
+
+proc main() =
+  let password = readPasswordFromStdin()
+  let limits = MailLimits(readTimeoutMs: 65_000, sessionTimeoutMs: 90_000)
+  let client = newImapClient("imap.example.com", Port(993), useSsl = true, limits = limits)
+  defer: client.close()
+  client.connect()
+  client.login("user@example.com", password)
+  let before = client.examineUids("INBOX")
+  var changed = false
+  proc receive(update: string): bool =
+    let fields = update.split(' ', 2)
+    if fields.len == 2 and fields[1].toUpperAscii in ["EXISTS", "EXPUNGE"]:
+      changed = true
+    return not changed
+
+  client.idle(60_000, receive)
+  if changed:
+    let uids = client.uidSearch("ALL")
+    echo "UIDVALIDITY ", before.uidValidity, ", messages now ", uids.len
+
+main()
+```
+
+With an async client, use `await client.idle(60_000, receive)`. The handler
+runs synchronously on both clients. Keep it short. It receives each complete
+untagged response without the leading `* ` or final CRLF, including updates
+before the continuation and queued updates after `DONE`. For example,
+`4 EXISTS` gives a total count and `2 EXPUNGE` refers to a sequence number.
+Use a UID search to identify messages. Pass a numbered `FETCH` update to
+`parseFetchResponseLine` to read flag changes.
+
+The client checks the advertised `IDLE` capability, querying `CAPABILITY`
+if the current list is unknown. A missing capability or a server refusal
+raises `ImapError`. Wait for `idle` to finish before sending another command.
+Overlapping commands raise `ImapError`. Calling `close` during IDLE aborts
+the connection, as does an exception from the handler.
+
+The interval starts at the server's `+` continuation. On expiry the client
+sends `DONE` and waits for the matching tagged reply. Allow time for this
+reply within both [connection limits](connections.md#session-limits).
+The defaults are 5 seconds per read and 15 seconds per session. A timeout
+closes the connection. For continuous monitoring, call `idle` again within
+the session budget and reconnect and resynchronize when necessary.
+[RFC 2177](https://www.rfc-editor.org/rfc/rfc2177.html#section-3) recommends
+renewing IDLE at least every 29 minutes.
 
 ### Read-only synchronization
 

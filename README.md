@@ -26,6 +26,13 @@ or use one protocol module on its own.
   - [Sending mail](#sending-mail)
 - [Examples](#examples)
 - [Development and documentation](#development-and-documentation)
+- [Protocolhandleiding (RFC’s)](#protocolhandleiding-rfcs)
+  - [POP3](#pop3)
+  - [IMAP](#imap)
+  - [SMTP](#smtp)
+  - [TLS en certificaatverificatie](#tls-en-certificaatverificatie)
+  - [Authenticatie (SASL)](#authenticatie-sasl)
+  - [Berichtformaat en MIME](#berichtformaat-en-mime)
 - [Attribution and license](#attribution-and-license)
 
 ## Platform support
@@ -103,7 +110,7 @@ for an empty one. For the [async version](docs/imap.md#async-client), use
 
 | Guide | Import | Start with |
 | --- | --- | --- |
-| [IMAP](docs/imap.md) | `nim_mail/imap` | `examineUids`, `uidSource`, `search`, `fetch`, `store` |
+| [IMAP](docs/imap.md) | `nim_mail/imap` | `examineUids`, `uidSource`, [`idle`](docs/imap.md#live-mailbox-updates), `search`, `fetch`, `store` |
 | [POP3](docs/pop3.md) | `nim_mail/pop3` | `stat`, `uidl`, `retr`, `top` |
 | [SMTP](docs/smtp.md) | `nim_mail/smtp` | `ehlo`, `authPlain`, `authLogin`, `beginEnvelope`, `sendData` |
 | [TLS, limits and errors](docs/connections.md) | `nim_mail/types` | `MailLimits`, `MailError`, `MailTimeoutError` |
@@ -225,6 +232,52 @@ and runs the [independent shutdown probe](docs/development.md#tls-shutdown),
 MIME round trips and GreenMail interoperability checks separately.
 See [development and testing](docs/development.md) to reproduce these checks
 and generate the coverage badge locally.
+
+## Protocolhandleiding (RFC’s)
+
+Gebruik onderstaande specificaties als leidraad voor het protocolgedrag, foutafhandeling en interoperabiliteit. Waar een RFC alleen relevant is voor vervolgstappen (zoals OAuth2), staat dat erbij.
+
+### POP3
+
+- **[RFC 1939](https://www.rfc-editor.org/rfc/rfc1939) — Post Office Protocol – Version 3** — basisprotocol (sessiestatussen AUTHORIZATION/TRANSACTION/UPDATE, `+OK`/`-ERR`-antwoorden, CRLF-regelafsluiting, meerregelige antwoorden en byte-stuffing/dot-stuffing).
+- **[RFC 2449](https://www.rfc-editor.org/rfc/rfc2449) — POP3 Extension Mechanism** — `CAPA`-commando en uitgebreide antwoordcodes voor het opvragen van servermogelijkheden.
+- **[RFC 2595](https://www.rfc-editor.org/rfc/rfc2595) — Using TLS with IMAP, POP3 and ACAP** — `STLS` voor verplichte upgrade naar TLS binnen een bestaande POP3-verbinding.
+- **[RFC 5034](https://www.rfc-editor.org/rfc/rfc5034) — POP3 SASL Authentication Mechanism** — `AUTH`-commando voor SASL-authenticatie binnen POP3.
+
+### IMAP
+
+- **[RFC 3501](https://www.rfc-editor.org/rfc/rfc3501) — Internet Message Access Protocol – Version 4rev1** — primaire specificatie voor de IMAP-client (`EXAMINE`, `UIDVALIDITY`, `UID FETCH`, `BODY.PEEK[]`, getagde/ongetagde antwoorden, vlaggen zoals `\Seen` en exacte lengteverwerking van literals `{n}\r\n`).
+- **[RFC 9051](https://www.rfc-editor.org/rfc/rfc9051) — IMAP4rev2** — moderne opvolger en verduidelijking van RFC 3501 voor randgevallen en strengere beveiligingseisen.
+- **[RFC 2595](https://www.rfc-editor.org/rfc/rfc2595) — Using TLS with IMAP, POP3 and ACAP** — `STARTTLS` en `LOGINDISABLED` (geen aanmelding toestaan vóór geslaagde TLS-onderhandeling).
+- **[RFC 2177](https://www.rfc-editor.org/rfc/rfc2177) — IMAP4 IDLE command** — live mailboxupdates met `idle(durationMs, onUpdate)`.
+
+### SMTP
+
+- **[RFC 5321](https://www.rfc-editor.org/rfc/rfc5321) — Simple Mail Transfer Protocol** — basisprotocol (`EHLO`/`HELO`, envelopcommando’s `MAIL FROM` inclusief leeg retourpad `<>` en `RCPT TO`, `DATA`, CRLF, transparantie/dot-stuffing §4.5.2, meerregelige serverantwoorden en statuscodes 2xx/4xx/5xx).
+- **[RFC 6409](https://www.rfc-editor.org/rfc/rfc6409) — Message Submission for Mail** — verzending vanaf een mailclient naar een Message Submission Agent (poort 587).
+- **[RFC 3207](https://www.rfc-editor.org/rfc/rfc3207) — SMTP Service Extension for Secure SMTP over TLS** — `STARTTLS` voor SMTP (inclusief verplicht opnieuw uitvoeren van `EHLO` na de TLS-handshake).
+- **[RFC 4954](https://www.rfc-editor.org/rfc/rfc4954) — SMTP Service Extension for Authentication** — `AUTH`-commando voor SMTP-authenticatie.
+- **[RFC 2034](https://www.rfc-editor.org/rfc/rfc2034) & [RFC 3463](https://www.rfc-editor.org/rfc/rfc3463) — Enhanced Mail System Status Codes** — gedetailleerde statuscodes (`2.x.x`, `4.x.x`, `5.x.x`) voor nauwkeurige rapportage per ontvanger.
+- **[RFC 6152](https://www.rfc-editor.org/rfc/rfc6152) — 8BITMIME & [RFC 6531](https://www.rfc-editor.org/rfc/rfc6531) — SMTPUTF8** — ondersteuning voor 8-bits berichtinhoud en UTF-8 in adressen en headers.
+
+### TLS en certificaatverificatie
+
+- **[RFC 8314](https://www.rfc-editor.org/rfc/rfc8314) — Cleartext Considered Obsolete: Use of TLS for Email Submission and Access** — norm voor impliciete TLS op vaste poorten (IMAPS 993, POP3S 995, SMTPS 465) naast STARTTLS en het weigeren van onversleutelde authenticatie.
+- **[RFC 8446](https://www.rfc-editor.org/rfc/rfc8446) — TLS 1.3** *(en [RFC 5246](https://www.rfc-editor.org/rfc/rfc5246) voor TLS 1.2)* — transportbeveiliging en handshake.
+- **[RFC 9525](https://www.rfc-editor.org/rfc/rfc9525) — Service Identity in TLS** *(vervangt RFC 6125)* & **[RFC 5280](https://www.rfc-editor.org/rfc/rfc5280) — X.509 PKI Certificate Profile** — controle van de certificaatketen en serveridentiteit via Subject Alternative Names (SAN) voor zowel DNS-namen als IP-adressen.
+
+### Authenticatie (SASL)
+
+- **[RFC 4422](https://www.rfc-editor.org/rfc/rfc4422) — Simple Authentication and Security Layer (SASL)** — algemeen authenticatieraamwerk gebruikt door SMTP, IMAP en POP3.
+- **[RFC 4616](https://www.rfc-editor.org/rfc/rfc4616) — The PLAIN SASL Mechanism** — codering van `AUTH PLAIN` (`\0username\0password` in Base64 volgens [RFC 4648](https://www.rfc-editor.org/rfc/rfc4648)) uitsluitend over TLS.
+- **`AUTH LOGIN`** *(historische de-facto standaard op basis van `draft-murchison-sasl-login`, nooit als officiële RFC gepubliceerd)* — Base64-uitwisseling in twee stappen voor gebruikersnaam en wachtwoord uitsluitend over TLS.
+- **[RFC 7628](https://www.rfc-editor.org/rfc/rfc7628) — SASL Mechanisms for OAuth** — *(vervolgfase)* `OAUTHBEARER` voor OAuth2-authenticatie.
+
+### Berichtformaat en MIME
+
+- **[RFC 5322](https://www.rfc-editor.org/rfc/rfc5322) — Internet Message Format** — opbouw van e-mailberichten, headers zoals `From`, `Date` en `Message-ID`, CRLF-regelafsluiting en regellengtes.
+- **[RFC 2045](https://www.rfc-editor.org/rfc/rfc2045)–[RFC 2049](https://www.rfc-editor.org/rfc/rfc2049) — Multipurpose Internet Mail Extensions (MIME)** — `multipart/*`-structuur voor bijlagen, `Content-Transfer-Encoding` (Base64, Quoted-Printable) en niet-ASCII-headers ([RFC 2047](https://www.rfc-editor.org/rfc/rfc2047)). In dit project afgehandeld via optionele integratie met `openparser/mime`.
+- **[RFC 6532](https://www.rfc-editor.org/rfc/rfc6532) — Internationalized Email Headers** — directe UTF-8-ondersteuning in berichtheaders in combinatie met `SMTPUTF8`.
 
 ## Attribution and license
 

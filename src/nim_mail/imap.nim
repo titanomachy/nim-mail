@@ -4,7 +4,7 @@
 ## such as `search` and `fetch` take IMAP syntax directly.
 ## See the [IMAP guide](https://github.com/titanomachy/nim-mail/blob/master/docs/imap.md).
 
-import std/[net, asyncnet, asyncdispatch, options, sets, strutils]
+import std/[net, asyncnet, asyncdispatch, monotimes, options, sets, strutils, times]
 import ./types, ./private/transport
 export types
 
@@ -16,6 +16,7 @@ type
     useSsl*, startTls*: bool
     limits*: MailLimits
     tagCounter: int
+    busy: bool
     capabilities*: seq[string]
     caFile*: string
 
@@ -30,6 +31,9 @@ type
     tag*: string
     text*: string
     untagged*: seq[string]
+
+  IdleHandler* = proc(update: string): bool {.closure.}
+    ## Return true to keep listening or false to request DONE.
 
   MailboxInfo* = object
     name*: string
@@ -418,54 +422,67 @@ proc readImapLine(stream: MailStream, fetchContinuation = false): Future[string]
           raise newException(MessageTooLargeError, "IMAP quoted message exceeds limit")
   stream.readLine(observe = observe)
 
+proc readResponseLine(stream: MailStream): Future[string] {.async.} =
+  var line = await stream.readImapLine()
+  if line == "":
+    stream.close()
+    raise newImapError("Empty IMAP response line")
+
+  # Preserve FETCH framing so opaque bytes cannot become attribute tokens.
+  let preserveFraming = line.isFetchLine
+  let canReadLiteral = preserveFraming or line.allowsLiteral
+  var prefix = ""
+  while canReadLiteral and line.endsWith('}'):
+    let braceStart = line.rfind('{')
+    if braceStart <= 0 or line[braceStart - 1] notin {' ', '('}:
+      break
+    let litSize = stream.literalSize(line[braceStart + 1..^2])
+    if preserveFraming:
+      prefix.add(line)
+      prefix.add("\r\n")
+    else:
+      prefix.add(line[0..<braceStart])
+    prefix.add(await stream.readBytes(litSize))
+    line = await stream.readImapLine(preserveFraming)
+  if prefix.len > 0:
+    prefix.add(line)
+    line = move(prefix)
+  return line
+
+proc taggedResponse(line, tag: string): ImapResponse =
+  result.tag = tag
+  let parts = line[tag.len + 1..^1].split(' ', 1)
+  case parts[0].toUpperAscii()
+  of "OK": result.kind = irkOk
+  of "NO": result.kind = irkNo
+  of "BAD": result.kind = irkBad
+  else: raise newImapError("Invalid tagged status")
+  if parts.len == 2: result.text = parts[1]
+
+proc checkSuccess(response: ImapResponse) =
+  case response.kind
+  of irkBad: raise newImapError("IMAP command rejected (BAD)")
+  of irkNo: raise newImapError("IMAP command rejected (NO)")
+  of irkOk: discard
+
 proc readResponse(client: ImapClient | AsyncImapClient,
                   tag: string): Future[ImapResponse] {.multisync.} =
-  result.tag = tag
-  result.untagged = @[]
+  var untagged: seq[string]
   while true:
-    var line = runIo(client, client.stream.readImapLine())
-    if line == "":
-      client.stream.close()
-      raise newImapError("Empty IMAP response line")
-
-    # Preserve FETCH framing so opaque bytes cannot become attribute tokens.
-    let preserveFraming = line.isFetchLine
-    let canReadLiteral = preserveFraming or line.allowsLiteral
-    var prefix = ""
-    while canReadLiteral and line.endsWith('}'):
-      let braceStart = line.rfind('{')
-      if braceStart <= 0 or line[braceStart - 1] notin {' ', '('}:
-        break
-      let litSize = client.stream.literalSize(line[braceStart + 1..^2])
-      if preserveFraming:
-        prefix.add(line)
-        prefix.add("\r\n")
-      else:
-        prefix.add(line[0..<braceStart])
-      prefix.add(runIo(client, client.stream.readBytes(litSize)))
-      line = runIo(client, client.stream.readImapLine(preserveFraming))
-    if prefix.len > 0:
-      prefix.add(line)
-      line = move(prefix)
-
+    let line = runIo(client, client.stream.readResponseLine())
     if line.startsWith(tag & " "):
-      let rest = line[(tag.len + 1)..^1]
-      let status = rest.split(' ', 1)[0].toUpperAscii()
-      if status == "OK":
-        result.kind = irkOk
-        result.text = if rest.len > 2: rest[3..^1] else: ""
-      elif status == "NO":
-        result.kind = irkNo
-        result.text = if rest.len > 2: rest[3..^1] else: ""
-      elif status == "BAD":
-        result.kind = irkBad
-        result.text = if rest.len > 3: rest[4..^1] else: ""
-      else:
-        raise newImapError("Invalid tagged status")
-      break
+      result = taggedResponse(line, tag)
+      result.untagged = move(untagged)
+      return
     elif line.startsWith("* "):
-      result.untagged.add(line[2..^1])
-    # + continuation requests are ignored here (handled at higher level for APPEND)
+      untagged.add(line[2..^1])
+
+template beginOperation(client: untyped) =
+  # Also guard blocking clients against dispatcher callbacks inside waitFor.
+  if client.busy:
+    raise newImapError("IMAP operation already in progress")
+  client.busy = true
+  defer: client.busy = false
 
 proc sendCommand(client: ImapClient | AsyncImapClient,
                  command: string): Future[ImapResponse] {.multisync.} =
@@ -475,30 +492,41 @@ proc sendCommand(client: ImapClient | AsyncImapClient,
 
 proc sendCommandChecked(client: ImapClient | AsyncImapClient,
                         command: string): Future[ImapResponse] {.multisync.} =
+  beginOperation(client)
   result = await client.sendCommand(command)
-  if result.kind == irkBad:
-    raise newImapError("IMAP command rejected (BAD)")
-  elif result.kind == irkNo:
-    raise newImapError("IMAP command rejected (NO)")
+  result.checkSuccess()
 
 # ---------------------------------------------------------------------------
 # Authentication commands
 # ---------------------------------------------------------------------------
 
-proc capability*(client: ImapClient | AsyncImapClient): Future[seq[string]] {.multisync.} =
-  let resp = await client.sendCommandChecked("CAPABILITY")
+proc refreshCapabilities(client: ImapClient | AsyncImapClient) {.multisync.} =
+  let resp = await client.sendCommand("CAPABILITY")
+  resp.checkSuccess()
   for line in resp.untagged:
     if line.toUpperAscii.startsWith("CAPABILITY "):
       client.capabilities = parseCapabilities(line[11..^1])
-      return client.capabilities
+      return
   raise newImapError("Missing IMAP capabilities")
+
+proc capability*(client: ImapClient | AsyncImapClient): Future[seq[string]] {.multisync.} =
+  beginOperation(client)
+  await client.refreshCapabilities()
+  result = client.capabilities
 
 func hasCapability(client: ImapClientBase, name: string): bool =
   for item in client.capabilities:
     if item.cmpIgnoreCase(name) == 0: return true
 
+proc readCapabilityCode(client: ImapClientBase, text: string) =
+  if text.startsIgnoreCase("[CAPABILITY "):
+    let stop = text.find(']')
+    if stop >= 0:
+      client.capabilities = parseCapabilities(text[12..<stop])
+
 proc connect*(client: ImapClient | AsyncImapClient) {.multisync.} =
   ## Start a fresh session deadline before connecting and reading the greeting.
+  beginOperation(client)
   client.stream.close()
   validateTlsMode(client.useSsl, client.startTls)
   client.stream = newMailStream(client.limits, client.host)
@@ -508,21 +536,17 @@ proc connect*(client: ImapClient | AsyncImapClient) {.multisync.} =
   if not greeting.startsWith("* "):
     client.stream.close()
     raise newImapError("Invalid IMAP greeting")
-  # Extract capabilities from greeting if present
-  let capPos = greeting.toUpperAscii.find("[CAPABILITY ")
-  if capPos >= 0:
-    let bracketEnd = greeting.find(']', capPos)
-    if bracketEnd >= 0:
-      client.capabilities = parseCapabilities(greeting[capPos + 12..<bracketEnd])
+  if greeting.startsIgnoreCase("* OK ") or greeting.startsIgnoreCase("* PREAUTH "):
+    client.readCapabilityCode(greeting[greeting.find(' ', 2) + 1..^1])
   if client.startTls:
     try:
-      discard await client.capability()
+      await client.refreshCapabilities()
       if not client.hasCapability("STARTTLS") or
           (await client.sendCommand("STARTTLS")).kind != irkOk:
         raise newException(MailTlsError, "IMAP STARTTLS unavailable")
       runIo(client, client.stream.upgrade(client.host, client.caFile))
       client.capabilities.setLen(0)
-      discard await client.capability()
+      await client.refreshCapabilities()
     except ImapError:
       client.stream.close()
       raise newException(MailTlsError, "IMAP capability negotiation failed")
@@ -544,23 +568,27 @@ proc login*(client: ImapClient | AsyncImapClient,
   ## LOGIN requires verified TLS and printable ASCII credentials.
   ## Reject LOGINDISABLED before transmitting either credential.
   client.stream.requireTls()
+  beginOperation(client)
   let command = "LOGIN " & quotedArgument(username) & " " & quotedArgument(password)
   if client.capabilities.len == 0:
-    discard await client.capability()
+    await client.refreshCapabilities()
   if client.hasCapability("LOGINDISABLED"):
     raise newAuthError("Server disabled LOGIN")
   client.stream.requireTls()
   let resp = await client.sendCommand(command)
   if resp.kind != irkOk:
     raise newAuthError("IMAP login rejected")
-  # Update capabilities if returned
+  # Capabilities can change upon authentication.
+  client.capabilities.setLen(0)
   for line in resp.untagged:
     if line.toUpperAscii.startsWith("CAPABILITY "):
       client.capabilities = parseCapabilities(line[11..^1])
+  client.readCapabilityCode(resp.text)
 
 proc logout*(client: ImapClient | AsyncImapClient) {.multisync.} =
   ## Wait for the matching tagged reply, then send TLS close_notify within
   ## the session budget. An interrupted reply raises IncompleteResponseError.
+  beginOperation(client)
   let stream = client.stream
   defer: stream.close()
   discard await client.sendCommand("LOGOUT")
@@ -569,6 +597,64 @@ proc logout*(client: ImapClient | AsyncImapClient) {.multisync.} =
 # ---------------------------------------------------------------------------
 # Mailbox commands
 # ---------------------------------------------------------------------------
+
+proc runIdle(stream: MailStream, tag: string, durationMs: int,
+             onUpdate: IdleHandler) {.async.} =
+  type Phase = enum waitingForContinuation, listening, finishing
+  var phase = waitingForContinuation
+  var deadline: MonoTime
+  var stop, completed: bool
+  defer:
+    # A failed callback or incomplete exchange leaves the wire out of sync.
+    if not completed: stream.close()
+
+  await stream.send(tag & " IDLE\r\n")
+  while true:
+    var pending: Future[string]
+    if phase == listening:
+      let remaining = (deadline - getMonoTime()).inMilliseconds
+      if not stop and remaining > 0:
+        pending = stream.readResponseLine()
+        if not pending.finished:
+          stop = not (await withTimeout(pending, remaining.int))
+      if stop or remaining <= 0:
+        await stream.send("DONE\r\n")
+        phase = finishing
+    # Keep the same reader across a timed DONE, even halfway through a literal.
+    if pending == nil: pending = stream.readResponseLine()
+    let line = await pending
+    if line.startsWith("* "):
+      if line.cmpIgnoreCase("* BYE") == 0 or line.startsIgnoreCase("* BYE "):
+        raise newException(IncompleteResponseError, "Server ended IMAP IDLE")
+      if not onUpdate(line[2..^1]): stop = true
+    elif phase == waitingForContinuation and (line == "+" or line.startsWith("+ ")):
+      phase = listening
+      deadline = getMonoTime() + initDuration(milliseconds = durationMs)
+    elif line.startsWith(tag & " "):
+      let response = taggedResponse(line, tag)
+      if response.kind == irkOk and phase != finishing:
+        raise newImapError("Unexpected IMAP IDLE completion")
+      completed = true
+      response.checkSuccess()
+      return
+    else:
+      raise newImapError("Unexpected IMAP IDLE response")
+
+proc idle*(client: ImapClient | AsyncImapClient, durationMs: int,
+           onUpdate: IdleHandler) {.multisync.} =
+  ## Listen for live updates after EXAMINE or SELECT. Requires advertised IDLE.
+  ## The handler receives each complete untagged response without "* " or CRLF.
+  ## Return false to send DONE early. Queued updates still reach the handler
+  ## until the tagged reply. Wait for idle to finish before issuing commands.
+  ## Choose a duration below the read timeout and remaining session budget.
+  if durationMs < 1 or durationMs > high(int32) or onUpdate == nil:
+    raise newException(ValueError, "IMAP IDLE requires a valid duration and handler")
+  beginOperation(client)
+  if client.capabilities.len == 0:
+    await client.refreshCapabilities()
+  if not client.hasCapability("IDLE"):
+    raise newImapError("IMAP IDLE unavailable")
+  runIo(client, client.stream.runIdle(client.nextTag(), durationMs, onUpdate))
 
 proc select*(client: ImapClient | AsyncImapClient,
              mailbox: string): Future[MailboxStatus] {.multisync.} =
@@ -675,13 +761,9 @@ proc copy*(client: ImapClient | AsyncImapClient,
 proc expunge*(client: ImapClient | AsyncImapClient) {.multisync.} =
   discard await client.sendCommandChecked("EXPUNGE")
 
-proc append*(client: ImapClient | AsyncImapClient,
-             mailbox: string, message: string,
-             flags: openArray[string] = []) {.multisync.} =
-  var cmd = "APPEND " & mailbox
-  if flags.len > 0:
-    cmd.add(" (" & flags.join(" ") & ")")
-  cmd.add(" {" & $message.len & "}")
+proc appendCommand(client: ImapClient | AsyncImapClient,
+                   cmd, message: string) {.multisync.} =
+  beginOperation(client)
   let tag = client.nextTag()
   runIo(client, client.stream.send(tag & " " & cmd & "\r\n"))
   # Wait for continuation response (+)
@@ -693,6 +775,15 @@ proc append*(client: ImapClient | AsyncImapClient,
   let resp = await client.readResponse(tag)
   if resp.kind != irkOk:
     raise newImapError("IMAP APPEND failed")
+
+proc append*(client: ImapClient | AsyncImapClient,
+             mailbox: string, message: string,
+             flags: openArray[string] = []): auto =
+  var cmd = "APPEND " & mailbox
+  if flags.len > 0:
+    cmd.add(" (" & flags.join(" ") & ")")
+  cmd.add(" {" & $message.len & "}")
+  client.appendCommand(cmd, message)
 
 proc noop*(client: ImapClient | AsyncImapClient) {.multisync.} =
   discard await client.sendCommandChecked("NOOP")
@@ -768,9 +859,12 @@ proc uidCopy*(client: ImapClient | AsyncImapClient,
 
 proc close*(client: ImapClient | AsyncImapClient) {.multisync.} =
   ## Log out once if connected. For cleanup, suppress logout errors.
+  ## Abort the connection if a command is still in progress.
   ## Await close() on AsyncImapClient, even when used in defer.
   ## Use logout explicitly when the caller needs to observe failures.
-  if client.stream.isOpen:
+  if client.busy:
+    client.stream.close()
+  elif client.stream.isOpen:
     try:
       await client.logout()
     except CatchableError:

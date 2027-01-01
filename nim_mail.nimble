@@ -22,6 +22,7 @@ proc runSuite(name: string, flags = "-d:ssl", variant = "") =
 proc runIntegration() =
   runSuite("smtp")
   runSuite("local")
+  runSuite("idle")
   runSuite("tls")
   runSuite("tls", "", "_plain")
   runSuite("tls", "-d:ssl -d:nimDisableCertificateValidation", "_unverified")

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### IMAP IDLE
+
+- Both clients now support `idle(durationMs, onUpdate)` for live mailbox
+  changes. The client sends DONE on request or expiry and delivers queued
+  updates through the final reply.
+- Overlapping IMAP commands raise `ImapError`. Calling `close()` while a
+  command is in progress aborts the connection.
+
 ### TLS shutdown regression checks
 
 - Added the independent 208-session OpenSSL probe to Linux CI alongside

@@ -178,6 +178,37 @@ when defined(ssl) and not defined(nimDisableCertificateValidation):
           run client.close()
 
   template imapAuth(constructor: untyped) =
+    test astToStr(constructor) & " IDLE uses post-login capabilities and completes over TLS":
+      let secure = @[startTls(directory / "valid.pem", directory / "server.key"),
+                     reply("* OK [CAPABILITY IMAP4rev1 IDLE] ready\r\n"),
+                     expectCommand("A1 LOGIN \"alice\" \"secret\"")]
+      withServer(secure & @[reply("A1 OK [CAPABILITY IMAP4rev1 iDlE] welcome\r\n"),
+                  expectCommand("A2 EXAMINE INBOX"), reply("A2 OK ready\r\n"),
+                  expectCommand("A3 IDLE"), reply("+ listening\r\n"),
+                  expectCommand("DONE"), reply("* 1 EXISTS\r\nA3 OK done\r\n"),
+                  expectCommand("A4 LOGOUT"), reply("* BYE\r\nA4 OK bye\r\n"),
+                  expectTlsShutdown()], port):
+        let client = constructor(Loopback, port, useSsl = true, caFile = directory / "trusted.pem")
+        run client.connect()
+        run client.login("alice", "secret")
+        discard run(client.examine("INBOX"))
+        var updates: seq[string]
+        proc receive(update: string): bool =
+          updates.add(update)
+          true
+        run client.idle(50, receive)
+        check updates == @["1 EXISTS"]
+        run client.logout()
+      withServer(secure & @[reply("A1 OK welcome\r\n"), expectCommand("A2 CAPABILITY"),
+                  reply("* CAPABILITY IMAP4rev1\r\nA2 OK done\r\n"),
+                  expectCommand("A3 LOGOUT"), reply("A3 OK bye\r\n"), expectTlsShutdown()], port):
+        let client = constructor(Loopback, port, useSsl = true, caFile = directory / "trusted.pem")
+        run client.connect()
+        run client.login("alice", "secret")
+        expect ImapError:
+          run client.idle(50, proc(update: string): bool = true)
+        run client.logout()
+
     authTests(constructor, "* OK [CAPABILITY IMAP4rev1] ready\r\n",
       @[expectCommand("A1 LOGIN \"a\\\"b\\\\c\" \"" & secret & " \\\"\\\\\""),
         reply("A1 NO " & echoed)], @[expectCommand("A1 LOGOUT"), reply("A1 OK bye\r\n")])
