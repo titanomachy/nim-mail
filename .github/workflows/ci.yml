@@ -27,14 +27,16 @@ jobs:
         with:
           nim-version: stable
           repo-token: ${{ github.token }}
-      - name: Install LCOV
+      - name: Install LCOV and OpenSSL development files
         run: |
           sudo apt-get update
-          sudo apt-get install --yes lcov libjson-xs-perl
+          sudo apt-get install --yes lcov libjson-xs-perl libssl-dev openssl
       - run: nimble check
       - run: nimble docs -y
       - name: Run nimble test and measure line coverage
         run: bash scripts/coverage.sh
+      - name: Verify TLS shutdown with an independent OpenSSL server
+        run: sh tests/openssl_shutdown.sh
 
       - name: Check out OpenParser for the MIME tests
         uses: actions/checkout@v7

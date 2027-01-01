@@ -201,7 +201,8 @@ TLS. Their cleanup behavior differs.
   a later QUIT failure is no reason to resend the message.
 
 The [loopback example](examples/local_tls_shutdown.nim) checks alert receipt
-for all three protocols and reconnects after an interrupted POP3 QUIT.
+for all three protocols, reconnects after an interrupted POP3 QUIT and
+shows how SMTP `close()` disconnects without sending QUIT.
 The SMTP server sends its own alert before reading the client's alert.
 The shutdown write shares the session deadline and is capped by
 `readTimeoutMs`. On timeout, reconnect before issuing another command.
@@ -220,7 +221,8 @@ both APIs, and implicit and upgraded TLS. Expect one alert per session across
 must fail the server check.
 
 [GitHub Actions](.github/workflows/ci.yml) runs the core suite with coverage
-and separately tests MIME round trips and interoperability with GreenMail.
+and runs the [independent shutdown probe](docs/development.md#tls-shutdown),
+MIME round trips and GreenMail interoperability checks separately.
 See [development and testing](docs/development.md) to reproduce these checks
 and generate the coverage badge locally.
 

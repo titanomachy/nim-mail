@@ -75,7 +75,8 @@ proc newAsyncSmtpClient*(host: string, port = Port(25), limits = MailLimits(),
                   useSsl: useSsl, caFile: caFile, startTls: startTls)
 
 proc close*(client: SmtpClient | AsyncSmtpClient) =
-  ## Release the socket locally without sending QUIT.
+  ## Release the socket locally without sending QUIT. Call directly even
+  ## on AsyncSmtpClient. Use quit() first for an orderly TLS shutdown.
   client.stream.close()
   client.phase = needsEhlo
   client.transaction = SmtpEnvelope()

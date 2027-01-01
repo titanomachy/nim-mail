@@ -768,6 +768,7 @@ proc uidCopy*(client: ImapClient | AsyncImapClient,
 
 proc close*(client: ImapClient | AsyncImapClient) {.multisync.} =
   ## Log out once if connected. For cleanup, suppress logout errors.
+  ## Await close() on AsyncImapClient, even when used in defer.
   ## Use logout explicitly when the caller needs to observe failures.
   if client.stream.isOpen:
     try:

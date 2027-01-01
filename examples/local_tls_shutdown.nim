@@ -45,6 +45,7 @@ proc main() =
       pop.quit()
       raise newException(IOError, "Expected an interrupted QUIT")
     except IncompleteResponseError:
+      # The deferred close cannot repeat QUIT on this disconnected client.
       echo "POP3 QUIT interrupted, reconnecting"
 
   withServer([startTls(cert, key), reply("+OK ready\r\n"),
@@ -54,6 +55,12 @@ proc main() =
     defer: pop.close()
     pop.quit()
   echo "Loopback server received close_notify after POP3 QUIT"
+
+  withServer([startTls(cert, key), reply("220 ready\r\n"), expectAbort()], port):
+    let client = newAsyncSmtpClient(Loopback, port, useSsl = true, caFile = cert)
+    defer: client.close() # No await and no QUIT on local abort.
+    discard waitFor client.connect()
+  echo "SMTP close disconnected without QUIT"
 
   # The SMTP server sends its alert before reading the client alert.
   var sent: Atomic[bool]

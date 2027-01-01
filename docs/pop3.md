@@ -75,7 +75,7 @@ waitFor main()
 | `uidl(client)` | `seq[MessageUid]` | Get unique IDs for all messages |
 | `uidl(client, msgNum)` | `MessageUid` | Get unique ID for a specific message |
 | `noop(client)` | - | Keep-alive (no operation) |
-| `quit(client)` | - | Send QUIT and close connection (deletions take effect) |
+| `quit(client)` | - | Send QUIT and wait for the full reply |
 
 ## Download messages once
 
@@ -105,5 +105,11 @@ file paths.
 
 `dele` marks a message for deletion. To keep the messages, call `rset`
 before ending the session. Both `quit` and the cleanup in `close` can
-commit deletions because both send QUIT. The async client requires
-`await client.close()`.
+commit deletions because both send QUIT.
+
+Use `quit()` to detect an interrupted reply or timeout. It waits for the
+whole line before [TLS shutdown](connections.md#ending-a-session) and
+returns no status, even for `-ERR`. If the reply is interrupted, the
+deletion outcome may be unknown. Reconnect and verify mailbox state.
+Cleanup with `close()` suppresses errors and never retries QUIT. Await
+either call on an async client.

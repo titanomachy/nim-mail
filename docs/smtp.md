@@ -28,6 +28,14 @@ and text `lines` without status prefixes. Inspect 4xx and 5xx replies directly.
 Malformed or conflicting codes raise `SmtpError`. A truncated reply raises
 `IncompleteResponseError`.
 
+## Ending a session
+
+`quit()` waits for the complete reply and [TLS shutdown](connections.md#ending-a-session).
+A 421 closes the connection immediately. A QUIT failure after DATA acceptance
+does not undo delivery. Keep the DATA result and avoid resending the message.
+Use `defer: client.close()` with either API. It releases local resources
+without sending QUIT, even during an unfinished operation.
+
 ## SMTP sign-in
 
 Compile with `-d:ssl`. For required STARTTLS on port 587, pass your client's

@@ -96,6 +96,24 @@ nim c -r --outdir:build examples/local_limits.nim
 nim c -r --outdir:build examples/session_limits.nim
 ```
 
+## Ending a session
+
+| Protocol | Explicit sign-off | Cleanup on an async client |
+| --- | --- | --- |
+| [IMAP](imap.md) | `await client.logout()` waits for the matching tagged reply | `defer: await client.close()` attempts LOGOUT if connected |
+| [POP3](pop3.md) | `await client.quit()` can commit pending deletions | `defer: await client.close()` also attempts QUIT if connected |
+| [SMTP](smtp.md) | `let reply = await client.quit()` returns the full reply | `defer: client.close()` releases the socket locally without QUIT |
+
+Omit `await` for blocking clients. IMAP and POP3 cleanup suppress sign-off
+errors. Use explicit sign-off to detect an interrupted reply or timeout.
+Deferred cleanup is safe after explicit sign-off.
+
+After a complete final reply on an open, verified TLS connection, the client
+sends `close_notify` within the smaller of `readTimeoutMs` and the remaining
+session budget. It can finish without waiting for the peer's alert. A peer
+disconnect during this write preserves the completed reply. An early EOF
+during the reply raises `IncompleteResponseError`. Reconnect before reuse.
+
 ## Error handling
 
 Use a verified TLS client and supply the password at runtime.

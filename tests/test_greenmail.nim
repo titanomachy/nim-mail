@@ -30,7 +30,7 @@ template roundTrip(user, smtpClient, imapClient, popClient: untyped) =
       run(sender.authPlain(user, password))
       require run(sender.beginEnvelope(message, address, @[address])).pending.isSome
       require run(sender.sendData()).recipients[0].outcome == deliveryAccepted
-      discard run(sender.quit())
+      check run(sender.quit()).code == 221
     var source: string
     block:
       let reader = imapClient(host, imapPort, useSsl = true, caFile = ca)
@@ -41,14 +41,18 @@ template roundTrip(user, smtpClient, imapClient, popClient: untyped) =
       require snapshot.uids.len == 1
       source = run(reader.uidSource(snapshot.uids[0])).get()
       # GreenMail adds routing headers and consumes the final DATA line ending.
-      check source.endsWith(message)
+      let originalIntact = source.endsWith(message)
+      check originalIntact
+      run(reader.logout())
     block:
       let reader = popClient(host, popPort, useSsl = true, caFile = ca)
       defer: run(reader.close())
       run(reader.connect())
       run(reader.login(user, password))
       require run(reader.stat()).count == 1
-      check run(reader.retr(1)) == source
+      let copiesMatch = run(reader.retr(1)) == source
+      check copiesMatch
+      run(reader.quit())
 
 suite "GreenMail interoperability":
   roundTrip("blocking", newSmtpClient, newImapClient, newPop3Client)

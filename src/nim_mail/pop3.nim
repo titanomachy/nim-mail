@@ -300,6 +300,7 @@ proc quit*(client: Pop3Client | AsyncPop3Client) {.multisync.} =
 
 proc close*(client: Pop3Client | AsyncPop3Client) {.multisync.} =
   ## Attempt QUIT once and suppress errors. This can commit deletions.
+  ## Await close() on AsyncPop3Client, even when used in defer.
   if client.stream.isOpen:
     try:
       await client.quit()

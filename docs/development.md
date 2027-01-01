@@ -3,11 +3,12 @@
 ## Local testing
 
 Tested on Linux x86-64 with nim-mail 0.1.0, Nim 2.4.4 (C backend,
-ORC, threads on) and OpenSSL 4.1.1. Run from the repository root.
+ORC, threads on) and OpenSSL 3.5.10 in the client. Run from the repository root.
 The [GreenMail](#optional-greenmail-interoperability-test) and
 [MIME](#optional-mime-example) tests run separately.
 
 ```sh
+nimble check         # Package metadata
 nimble integration   # Local server and client tests
 nimble test          # Parser, limits and integration tests
 nimble docs          # API reference in build/pages/index.html
@@ -34,6 +35,36 @@ IMAP capabilities: @["IMAP4rev1"]
 POP3 greeting: ready
 ```
 
+## TLS shutdown
+
+Both local suites run `tests/test_tls.nim`. The loopback server rejects
+extra application bytes, missing alerts and stalled clients. A complete
+sign-off must yield an incoming TLS alert. Truncated replies must still
+fail explicit sign-off.
+
+Linux CI also runs a separate C server outside the coverage measurement.
+Use a C11 compiler, the OpenSSL CLI and development headers and libraries
+with TLS 1.2 and 1.3 enabled (`openssl` and `libssl-dev` on Ubuntu).
+The Arch Linux run used OpenSSL 4.1.1 for the CLI and C server. The
+client and server can load different libraries because they run in
+separate processes.
+
+```sh
+nim c -r -d:ssl --outdir:build examples/local_tls_shutdown.nim
+sh tests/openssl_shutdown.sh
+```
+
+The probe must reject four bare TCP disconnects. It checks the negotiated
+version, both alert orders, both APIs and implicit and upgraded TLS.
+Each successful session requires a complete exchange, exactly one incoming
+client `close_notify`, clean TLS EOF and completed server shutdown.
+
+| Protocol | Methods | Repetitions per combination | Required passes |
+| --- | --- | --- | --- |
+| IMAP | `logout()`, `close()` | 5 | 160/160 |
+| POP3 | `quit()`, `close()` | 1 | 32/32 |
+| SMTP | `quit()` | 1 | 16/16 |
+
 ## Optional GreenMail interoperability test
 
 Run these commands from the repository root on Linux with a JDK (tested
@@ -52,7 +83,8 @@ and starts GreenMail on ephemeral IPv4 loopback ports. Both client APIs
 submit a synthetic message over SMTPS, read it by UID over IMAPS and
 compare the bytes with POP3S retrieval. GreenMail adds routing headers
 and consumes the final DATA line ending. The test checks the original
-headers and body, including lines beginning with dots.
+headers and body, including lines beginning with dots. It also requires
+SMTP 221 on QUIT and explicit IMAP LOGOUT and POP3 QUIT to finish.
 
 The launcher stops the in-memory server and removes its temporary keys
 on exit. The JAR and compiled test remain in `build/` for reuse.

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### TLS shutdown regression checks
+
+- Added the independent 208-session OpenSSL probe to Linux CI alongside
+  the strict loopback checks in `nimble test`.
+- Verified SMTP 221, explicit IMAP and POP3 sign-off and matching message
+  bytes for both APIs with GreenMail 2.1.3.
+- Documented shutdown deadlines, protocol-specific cleanup and how to
+  reproduce the checks. The loopback example now demonstrates SMTP abort.
+
 ### Independent OpenSSL shutdown tests
 
 - Added a Linux loopback probe that pins and verifies TLS 1.2 and 1.3,

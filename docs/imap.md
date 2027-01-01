@@ -67,6 +67,13 @@ mailbox arguments, sequence sets and search expressions. The higher-level
 | `capability(client)` | `seq[string]` | Query server capabilities |
 | `logout(client)` | - | Send LOGOUT and close connection |
 
+Call `logout()` to observe sign-off errors. The server's untagged BYE
+alone is insufficient. The client waits for the matching tagged reply
+before [TLS shutdown](connections.md#ending-a-session). If the connection
+ends after BYE but before that reply, `logout()` raises
+`IncompleteResponseError`. Cleanup with `close()` suppresses errors and
+never repeats LOGOUT. Await either call on an async client.
+
 ### Mailbox management
 
 | Proc | Returns | Description |
