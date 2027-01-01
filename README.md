@@ -180,6 +180,21 @@ nimble docs          # Open build/pages/index.html
 ```
 
 The tests use the OpenSSL command-line tools to create temporary certificates.
+Both suites check that the loopback server accepts a TLS `close_notify` and
+rejects bare TCP EOF, extra application bytes and a silent client.
+
+The [verified TLS example](examples/verified_tls.nim) shows how to wait for
+the IMAP LOGOUT reply. To check what the server receives after that reply,
+run the separate loopback probe.
+
+```sh
+nim c -d:ssl -d:imapShutdownProbe -o:build/imap_probe tests/test_tls.nim
+build/imap_probe 'IMAP shutdown probe::*'
+```
+
+Both IMAP clients currently fail this probe with `Missing TLS close_notify`
+after the server sends BYE and the matching tagged OK.
+
 [GitHub Actions](.github/workflows/ci.yml) runs the core suite with coverage
 and separately tests MIME round trips and interoperability with GreenMail.
 See [development and testing](docs/development.md) to reproduce these checks

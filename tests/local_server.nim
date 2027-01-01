@@ -1,14 +1,14 @@
 ## One scripted loopback connection per test. The server runs independently
 ## so blocking clients and async clients can use the same scripts.
 import std/[net, os]
-from std/nativesockets import selectRead
+from std/nativesockets import selectRead, selectWrite, setBlocking
 
 const
   Loopback* = "127.0.0.1"
   TimeoutMs = 3000
 
 type
-  Action = enum sendBytes, readCommand, readData, delay, disconnect, readEof, handshake, expectRejection
+  Action = enum sendBytes, readCommand, readData, delay, disconnect, readEof, readTlsShutdown, handshake, expectRejection
   Step* = object
     action: Action
     data, key: string
@@ -41,6 +41,41 @@ func expectDisconnect*(withinMs: Positive = TimeoutMs): Step =
   Step(action: readEof, milliseconds: withinMs)
 
 when defined(ssl):
+  import std/[monotimes, openssl, times]
+
+  func expectTlsShutdown*(withinMs: Positive = TimeoutMs): Step =
+    ## Require a peer close_notify without intervening application bytes.
+    Step(action: readTlsShutdown, milliseconds: withinMs)
+
+  proc readCloseNotify(peer: Socket, withinMs: Natural) =
+    if not peer.isSsl:
+      raise newException(IOError, "TLS shutdown requires a TLS connection")
+    let deadline = getMonoTime() + initDuration(milliseconds = withinMs)
+    let fd = peer.getFd()
+    let tls = peer.sslHandle
+    # A readable descriptor may hold only part of a TLS record.
+    fd.setBlocking(false)
+    var octet: char
+    while getMonoTime() < deadline:
+      ErrClearError()
+      let count = SSL_read(tls, addr octet, 1)
+      if count > 0:
+        raise newException(IOError, "Unexpected application data before TLS shutdown")
+      let error = SSL_get_error(tls, count)
+      if error == SSL_ERROR_ZERO_RETURN and
+          (SSL_get_shutdown(tls) and SSL_RECEIVED_SHUTDOWN) != 0:
+        return
+      if error notin [SSL_ERROR_WANT_READ, SSL_ERROR_WANT_WRITE]:
+        raise newException(IOError, "Missing TLS close_notify")
+      let remaining = (deadline - getMonoTime()).inMilliseconds.int
+      if remaining <= 0: break
+      var pending = @[fd]
+      let ready = if error == SSL_ERROR_WANT_READ: selectRead(pending, remaining)
+                  else: selectWrite(pending, remaining)
+      if ready < 0: raiseOSError(osLastError())
+      if ready == 0: break
+    raise newException(IOError, "Timed out waiting for TLS close_notify")
+
   func startTls*(cert, key: string): Step =
     Step(action: handshake, data: cert, key: key)
 
@@ -79,6 +114,11 @@ proc serve(session: ptr Session) {.thread.} =
       of readEof:
         if peer.recv(1, step.milliseconds) != "":
           raise newException(IOError, "Expected client disconnect")
+      of readTlsShutdown:
+        when defined(ssl):
+          peer.readCloseNotify(step.milliseconds)
+        else:
+          raise newException(IOError, "TLS server requires -d:ssl")
       of readData:
         var received, line: string
         while true:
@@ -102,7 +142,11 @@ proc serve(session: ptr Session) {.thread.} =
     session.failure = error.msg
 
 proc runServer(script: seq[Step], runClient: proc(port: Port)): string =
-  var session = Session(listener: newSocket(), script: script)
+  # Direct SSL_read must see any bytes following the last command.
+  var buffered = true
+  for step in script:
+    if step.action == readTlsShutdown: buffered = false
+  var session = Session(listener: newSocket(buffered = buffered), script: script)
   defer: session.listener.close()
   session.listener.bindAddr(Port(0), Loopback)
   session.listener.listen()

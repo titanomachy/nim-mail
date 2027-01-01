@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### TLS shutdown tests
+
+- Added a bounded loopback check for a received TLS `close_notify`. Both
+  integration and full test runs cover a valid alert, bare TCP EOF, extra
+  data and a stalled peer. A separate IMAP LOGOUT probe reproduces the
+  missing alert in both blocking and asynchronous clients.
+
 ### Upgrading
 
 - **Sign-in requires verified TLS.** Compile with `-d:ssl` and choose

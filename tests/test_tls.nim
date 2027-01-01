@@ -312,8 +312,74 @@ when defined(ssl) and not defined(nimDisableCertificateValidation):
             expect MailTimeoutError:
               discard run(client.connect(if upgrade: "local" else: ""))
 
+  import std/openssl
+  from std/nativesockets import osInvalidSocket
+
+  type ClientEnding = enum notify, bareTcp, extraData, stalled
+
+  proc referenceClient(ending: ClientEnding) =
+    let context = newContext(verifyMode = CVerifyPeer, caFile = directory / "trusted.pem")
+    defer: context.destroyContext()
+    let socket = newSocket()
+    defer:
+      if socket.getFd() != osInvalidSocket: socket.close()
+    # Own SSL separately so the bare TCP control can bypass std/net.close's alert.
+    let tls = SSL_new(context.context)
+    doAssert tls != nil
+    defer: SSL_free(tls)
+    withServer([startTls(directory / "valid.pem", directory / "server.key"),
+                reply("!"), expectTlsShutdown(500)], port):
+      socket.connect(Loopback, port)
+      doAssert SSL_set_fd(tls, socket.getFd()) == 1
+      doAssert SSL_connect(tls) == 1
+      var marker: char
+      doAssert SSL_read(tls, addr marker, 1) == 1 and marker == '!'
+      case ending
+      of notify:
+        doAssert SSL_shutdown(tls) >= 0
+        doAssert (SSL_get_shutdown(tls) and SSL_SENT_SHUTDOWN) != 0
+      of bareTcp: socket.close()
+      of extraData: doAssert SSL_write(tls, "x", 1) == 1
+      of stalled: discard # Socket stays open until the worker joins.
+
+  proc checkShutdownFailure(ending: ClientEnding, expected: string) =
+    try:
+      referenceClient(ending)
+      fail()
+    except IOError as error:
+      check error.msg == expected
+
+  template shutdownControls() =
+    suite "TLS shutdown observer":
+      test "accepts a client close_notify":
+        referenceClient(notify)
+      test "rejects bare TCP EOF":
+        checkShutdownFailure(bareTcp, "Missing TLS close_notify")
+      test "rejects extra application bytes":
+        checkShutdownFailure(extraData, "Unexpected application data before TLS shutdown")
+      test "bounds the wait for a silent client":
+        checkShutdownFailure(stalled, "Timed out waiting for TLS close_notify")
+
+  when defined(imapShutdownProbe):
+    template probeLogout(constructor: untyped) =
+      test astToStr(constructor) & " sends close_notify after LOGOUT":
+        withServer([startTls(directory / "valid.pem", directory / "server.key"),
+                    reply("* OK ready\r\n"), expectCommand("A1 LOGOUT"),
+                    reply("* BYE closing\r\nA1 OK logged out\r\n"),
+                    expectTlsShutdown()], port):
+          let client = constructor(Loopback, port, useSsl = true,
+                                   caFile = directory / "trusted.pem")
+          run client.connect()
+          defer: run client.close()
+          run client.logout()
+
   try:
     certificates()
+    when defined(imapShutdownProbe):
+      suite "IMAP shutdown probe":
+        probeLogout(newImapClient)
+        probeLogout(newAsyncImapClient)
+    shutdownControls()
     let logPath = directory / "client.log"
     let logger = newFileLogger(logPath)
     defer: logger.file.close()

@@ -15,6 +15,9 @@ proc checkImap() =
   client.connect()
   defer: client.close()
   echo "IMAP greeting received over verified TLS"
+  client.logout()
+  # Only the peer can confirm receipt of our TLS close_notify.
+  echo "IMAP LOGOUT reply received"
 
 proc checkPop3() {.async.} =
   let client = newAsyncPop3Client(host, Port(995), useSsl = true, caFile = caFile)
