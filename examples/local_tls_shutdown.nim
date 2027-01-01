@@ -1,6 +1,6 @@
 ## Run with nim c -r -d:ssl --outdir:build examples/local_tls_shutdown.nim
 ## Repository-only example of mail protocol and transport shutdown on loopback.
-import std/[asyncdispatch, os, osproc, tempfiles]
+import std/[asyncdispatch, atomics, os, osproc, tempfiles]
 import nim_mail/[imap, pop3, smtp, private/transport]
 import ../tests/local_server
 
@@ -55,14 +55,18 @@ proc main() =
     pop.quit()
   echo "Loopback server received close_notify after POP3 QUIT"
 
+  # The SMTP server sends its alert before reading the client alert.
+  var sent: Atomic[bool]
   withServer([startTls(cert, key), reply("220 ready\r\n"),
-              expectCommand("QUIT"), reply("221 bye\r\n"), expectTlsShutdown()], port):
+              expectCommand("QUIT"), reply("221 bye\r\n"),
+              sendTlsShutdown(sent), expectTlsShutdown()], port):
     let client = newAsyncSmtpClient(Loopback, port, useSsl = true, caFile = cert)
     defer: client.close() # Local cleanup only, even for the async client.
     if (waitFor client.connect()).code != 220:
       raise newException(IOError, "Unexpected SMTP greeting")
     if (waitFor client.quit()).code != 221:
       raise newException(IOError, "Unexpected SMTP QUIT reply")
-  echo "Loopback server received close_notify after SMTP QUIT"
+  doAssert sent.load()
+  echo "SMTP server sent and received close_notify after QUIT"
 
 main()

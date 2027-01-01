@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Independent OpenSSL shutdown tests
+
+- Added a Linux loopback probe that pins and verifies TLS 1.2 and 1.3,
+  checks complete protocol exchanges and counts incoming client alerts
+  in both shutdown orders. Four bare TCP disconnects verify rejection.
+- Verified one alert per session and zero unexpected EOFs across 160 IMAP,
+  32 POP3 and 16 SMTP sessions with both APIs and both TLS modes.
+
 ### TLS shutdown deadlines and resource lifetime
 
 - POSIX clients check the remaining time before each shutdown write. A

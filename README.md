@@ -202,6 +202,7 @@ TLS. Their cleanup behavior differs.
 
 The [loopback example](examples/local_tls_shutdown.nim) checks alert receipt
 for all three protocols and reconnects after an interrupted POP3 QUIT.
+The SMTP server sends its own alert before reading the client's alert.
 The shutdown write shares the session deadline and is capped by
 `readTimeoutMs`. On timeout, reconnect before issuing another command.
 The Linux tests force short writes, blocked sends and write errors, then
@@ -210,6 +211,13 @@ check that late callbacks leave a reused socket descriptor untouched.
 ```sh
 nim c -r -d:ssl --outdir:build examples/local_tls_shutdown.nim
 ```
+
+On Linux, run `sh tests/openssl_shutdown.sh` with a C compiler, OpenSSL
+headers and libraries, and the OpenSSL CLI. A separate server counts incoming
+`close_notify` alerts for TLS 1.2 and 1.3. It tests both shutdown orders,
+both APIs, and implicit and upgraded TLS. Expect one alert per session across
+160 IMAP, 32 POP3 and 16 SMTP sessions. Four deliberate TCP disconnects
+must fail the server check.
 
 [GitHub Actions](.github/workflows/ci.yml) runs the core suite with coverage
 and separately tests MIME round trips and interoperability with GreenMail.
