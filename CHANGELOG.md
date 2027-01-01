@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### IMAP LOGOUT
+
+- Both IMAP APIs now flush TLS `close_notify` after the matching tagged
+  reply over implicit TLS and STARTTLS. A peer disconnect after that reply
+  preserves the result. Repeated cleanup sends no extra LOGOUT.
+- Explicit logout reports interrupted replies and timeouts. Cleanup closes
+  the failed stream so the client can reconnect.
+- Moved the IMAP probe into the default suite and added split replies,
+  truncation with and without a peer alert, and immediate peer disconnects.
+
 ### Bounded TLS shutdown in MailStream
 
 - Added a private asynchronous shutdown operation for verified streams.
@@ -9,14 +19,13 @@
   the encrypted alert within the existing socket and session limits.
   Plaintext and error paths retain immediate cleanup.
 - Added loopback tests for both shutdown orders, repeated calls and
-  plaintext closure, plus a runnable transport example. Protocol clients
-  have yet to adopt the new operation.
+  plaintext closure, plus a runnable transport example.
 
 ### TLS shutdown tests
 
 - Added a bounded loopback check for a received TLS `close_notify`. Both
   integration and full test runs cover a valid alert, bare TCP EOF, extra
-  data and a stalled peer. A separate IMAP LOGOUT probe reproduces the
+  data and a stalled peer. The original IMAP LOGOUT probe reproduced the
   missing alert in both blocking and asynchronous clients.
 
 ### Upgrading

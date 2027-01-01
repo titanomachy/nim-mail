@@ -8,7 +8,7 @@ const
   TimeoutMs = 3000
 
 type
-  Action = enum sendBytes, readCommand, readData, delay, disconnect, readEof, sendTlsShutdown, readTlsShutdown, handshake, expectRejection
+  Action = enum sendBytes, readCommand, readData, delay, checkSilence, bareEof, disconnect, readEof, sendTlsShutdown, readTlsShutdown, handshake, expectRejection
   Step* = object
     action: Action
     data, key: string
@@ -35,6 +35,9 @@ func expectData*(message: string): Step =
 func pauseMs*(milliseconds: Natural): Step =
   Step(action: delay, milliseconds: milliseconds)
 
+func expectSilence*(milliseconds: Positive): Step =
+  Step(action: checkSilence, milliseconds: milliseconds)
+
 func dropConnection*(): Step =
   Step(action: disconnect)
 
@@ -43,6 +46,9 @@ func expectDisconnect*(withinMs: Positive = TimeoutMs): Step =
 
 when defined(ssl):
   import std/[monotimes, openssl, times]
+
+  func dropWithoutAlert*(): Step =
+    Step(action: bareEof)
 
   proc sendTlsShutdown*(sent: var Atomic[bool]): Step =
     ## Signal the client only after the server has sent its alert.
@@ -115,6 +121,15 @@ proc serve(session: ptr Session) {.thread.} =
           raise newException(IOError, "TLS server requires -d:ssl")
       of sendBytes: peer.send(step.data)
       of delay: sleep(step.milliseconds)
+      of checkSilence:
+        var pending = @[peer.getFd()]
+        if selectRead(pending, step.milliseconds) != 0:
+          raise newException(IOError, "Client sent data or closed before the final reply")
+      of bareEof:
+        when defined(ssl):
+          # Simulate lost TCP without std/net.close sending an alert.
+          SSL_set_shutdown(peer.sslHandle, SSL_SENT_SHUTDOWN or SSL_RECEIVED_SHUTDOWN)
+        return
       of disconnect: return
       of readEof:
         if peer.recv(1, step.milliseconds) != "":

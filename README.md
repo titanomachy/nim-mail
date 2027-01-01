@@ -183,26 +183,19 @@ The tests use the OpenSSL command-line tools to create temporary certificates.
 Both suites check that the loopback server accepts a TLS `close_notify` and
 rejects bare TCP EOF, extra application bytes and a silent client.
 
-The [transport example](examples/local_tls_shutdown.nim) checks that the
-loopback server receives the alert after a complete reply. The private
-`MailStream` waits for the write within the remaining session budget.
-The protocol clients still use their existing cleanup paths.
+Both IMAP clients wait for the matching tagged LOGOUT reply after BYE.
+On verified TLS they then send `close_notify` within the remaining session
+budget. Use `logout()` to detect an incomplete reply or timeout. Use
+`close()` for cleanup. It logs out if the connection is still open and
+suppresses logout errors. Calling it after `logout()` is safe.
+
+The [loopback example](examples/local_tls_shutdown.nim) checks receipt of
+the alert for both the private transport and the asynchronous IMAP client.
+The default TLS suite covers both APIs over implicit TLS and STARTTLS.
 
 ```sh
 nim c -r -d:ssl --outdir:build examples/local_tls_shutdown.nim
 ```
-
-The [verified TLS example](examples/verified_tls.nim) shows how to wait for
-the IMAP LOGOUT reply. To check what the server receives after that reply,
-run the separate loopback probe.
-
-```sh
-nim c -d:ssl -d:imapShutdownProbe -o:build/imap_probe tests/test_tls.nim
-build/imap_probe 'IMAP shutdown probe::*'
-```
-
-Both IMAP clients currently fail this probe with `Missing TLS close_notify`
-after the server sends BYE and the matching tagged OK.
 
 [GitHub Actions](.github/workflows/ci.yml) runs the core suite with coverage
 and separately tests MIME round trips and interoperability with GreenMail.

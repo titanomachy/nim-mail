@@ -361,25 +361,100 @@ when defined(ssl) and not defined(nimDisableCertificateValidation):
       test "bounds the wait for a silent client":
         checkShutdownFailure(stalled, "Timed out waiting for TLS close_notify")
 
-  when defined(imapShutdownProbe):
-    template probeLogout(constructor: untyped) =
-      test astToStr(constructor) & " sends close_notify after LOGOUT":
-        withServer([startTls(directory / "valid.pem", directory / "server.key"),
-                    reply("* OK ready\r\n"), expectCommand("A1 LOGOUT"),
-                    reply("* BYE closing\r\nA1 OK logged out\r\n"),
-                    expectTlsShutdown()], port):
-          let client = constructor(Loopback, port, useSsl = true,
-                                   caFile = directory / "trusted.pem")
+  const bye = "* BYE closing\r\n"
+
+  proc logoutScript(upgrade: bool): seq[Step] =
+    let handshake = startTls(directory / "valid.pem", directory / "server.key")
+    let greeting = reply("* OK ready\r\n")
+    if upgrade:
+      return @[greeting, expectCommand("A1 CAPABILITY"),
+        reply("* CAPABILITY IMAP4rev1 STARTTLS\r\nA1 OK done\r\n"),
+        expectCommand("A2 STARTTLS"), reply("A2 OK proceed\r\n"), handshake,
+        expectCommand("A3 CAPABILITY"), reply("* CAPABILITY IMAP4rev1\r\nA3 OK done\r\n"),
+        expectCommand("A4 LOGOUT")]
+    @[handshake, greeting, expectCommand("A1 LOGOUT")]
+
+  template logoutTests(constructor: untyped) =
+    suite "IMAP shutdown " & astToStr(constructor):
+      let ca = directory / "trusted.pem"
+      for upgrade in [false, true]:
+        for explicit in [false, true]:
+          test (if upgrade: "STARTTLS " else: "implicit TLS ") &
+              (if explicit: "logout then close" else: "close twice"):
+            let tag = if upgrade: "A4" else: "A1"
+            withServer(logoutScript(upgrade) & @[reply(bye), expectSilence(60),
+                reply(tag & " OK logged out\r\n"), expectTlsShutdown()], port):
+              let client = constructor(Loopback, port, useSsl = not upgrade,
+                                       startTls = upgrade, caFile = ca)
+              run client.connect()
+              if explicit: run client.logout()
+              else: run client.close()
+              run client.close()
+
+      test "only the matching tag completes LOGOUT":
+        for status in ["NO", "BAD"]:
+          withServer(logoutScript(false) & @[reply("A9 OK unrelated\r\n"),
+              expectSilence(60), reply("A1 " & status & " rejected\r\n"),
+              expectTlsShutdown()], port):
+            let client = constructor(Loopback, port, useSsl = true, caFile = ca)
+            run client.connect()
+            run client.logout()
+
+      test "invalid tagged status closes the stream":
+        withServer(logoutScript(false) & @[reply("A1 INVALID\r\n")], port):
+          let client = constructor(Loopback, port, useSsl = true, caFile = ca)
           run client.connect()
-          defer: run client.close()
+          expect ImapError:
+            run client.logout()
+          expect IncompleteResponseError:
+            run client.noop()
+
+      for fragment in [bye, bye & "A1 OK part"]:
+        for alert in [false, true]:
+          test "truncated reply length " & $fragment.len & " alert=" & $alert:
+            for explicit in [false, true]:
+              var script = logoutScript(false) & @[reply(fragment)]
+              if alert: script.add dropConnection() # std/net.close sends close_notify.
+              else: script.add dropWithoutAlert()
+              withServer(script, port):
+                let client = constructor(Loopback, port, useSsl = true, caFile = ca)
+                run client.connect()
+                if explicit:
+                  expect IncompleteResponseError:
+                    run client.logout()
+                else: run client.close()
+                expect IncompleteResponseError:
+                  run client.noop()
+                run client.close()
+
+      test "timeout after BYE allows a fresh connection":
+        let client = constructor(Loopback, useSsl = true, caFile = ca,
+                                 limits = MailLimits(readTimeoutMs: 200))
+        withServer(logoutScript(false) & @[reply(bye), pauseMs(350)], port):
+          client.port = port
+          run client.connect()
+          expect MailTimeoutError:
+            run client.logout()
+          run client.close()
+        withServer([startTls(directory / "valid.pem", directory / "server.key"),
+                    reply("* OK ready\r\n"), expectCommand("A2 LOGOUT"),
+                    reply(bye & "A2 OK done\r\n"), expectTlsShutdown()], port):
+          client.port = port
+          run client.connect()
           run client.logout()
+
+      test "complete tagged reply survives immediate TCP close":
+        withServer(logoutScript(false) & @[reply(bye & "A1 OK done\r\n"),
+                                          dropWithoutAlert()], port):
+          let client = constructor(Loopback, port, useSsl = true, caFile = ca)
+          run client.connect()
+          run client.logout()
+          run client.close()
 
   try:
     certificates()
-    when defined(imapShutdownProbe):
-      suite "IMAP shutdown probe":
-        probeLogout(newImapClient)
-        probeLogout(newAsyncImapClient)
+    logoutTests(newImapClient)
+    logoutTests(newAsyncImapClient)
     shutdownControls()
     suite "MailStream shutdown":
       for serverFirst in [false, true]:

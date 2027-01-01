@@ -1,7 +1,7 @@
 ## Run with nim c -r -d:ssl --outdir:build examples/local_tls_shutdown.nim
-## Repository-only example of the private transport and strict server check.
+## Repository-only example of IMAP and transport shutdown on loopback.
 import std/[asyncdispatch, os, osproc, tempfiles]
-import nim_mail/[types, private/transport]
+import nim_mail/[imap, private/transport]
 import ../tests/local_server
 
 proc main() =
@@ -23,5 +23,14 @@ proc main() =
       raise newException(IOError, "Unexpected final reply")
     waitFor stream.shutdown()
   echo "Loopback server received close_notify"
+
+  withServer([startTls(cert, key), reply("* OK ready\r\n"),
+              expectCommand("A1 LOGOUT"), reply("* BYE closing\r\n"),
+              reply("A1 OK logged out\r\n"), expectTlsShutdown()], port):
+    let client = newAsyncImapClient(Loopback, port, useSsl = true, caFile = cert)
+    waitFor client.connect()
+    defer: waitFor client.close() # Safe after an explicit logout.
+    waitFor client.logout()
+  echo "Loopback server received close_notify after IMAP LOGOUT"
 
 main()

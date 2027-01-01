@@ -4,7 +4,7 @@
 ## such as `search` and `fetch` take IMAP syntax directly.
 ## See the [IMAP guide](https://github.com/titanomachy/nim-mail/blob/master/docs/imap.md).
 
-import std/[net, asyncnet, asyncdispatch, options, sets, strutils]
+import std/[net, asyncnet, asyncdispatch, os, options, sets, strutils]
 import ./types, ./private/transport
 export types
 
@@ -559,8 +559,17 @@ proc login*(client: ImapClient | AsyncImapClient,
       client.capabilities = parseCapabilities(line[11..^1])
 
 proc logout*(client: ImapClient | AsyncImapClient) {.multisync.} =
+  ## Wait for the matching tagged reply, then send TLS close_notify within
+  ## the session budget. An interrupted reply raises IncompleteResponseError.
+  let stream = client.stream
+  defer: stream.close()
   discard await client.sendCommand("LOGOUT")
-  client.stream.close()
+  try:
+    runIo(client, stream.shutdown())
+  except OSError as error:
+    # A peer may disconnect immediately after the complete tagged reply.
+    if not {SocketFlag.SafeDisconn}.isDisconnectionError(OSErrorCode(error.errorCode)):
+      raise
 
 # ---------------------------------------------------------------------------
 # Mailbox commands
@@ -763,8 +772,10 @@ proc uidCopy*(client: ImapClient | AsyncImapClient,
 # ---------------------------------------------------------------------------
 
 proc close*(client: ImapClient | AsyncImapClient) {.multisync.} =
+  ## Log out once if connected. For cleanup, suppress logout errors.
+  ## Use logout explicitly when the caller needs to observe failures.
   if client.stream.isOpen:
     try:
       await client.logout()
     except CatchableError:
-      client.stream.close()
+      discard
