@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### POP3 and SMTP QUIT
+
+- Both APIs now flush TLS `close_notify` after complete QUIT replies on
+  implicit and upgraded connections. SMTP preserves multiline replies and
+  refusals, with immediate closure on 421.
+- POP3 cleanup cannot repeat a pending or failed QUIT after DELE. SMTP
+  cleanup remains synchronous and local, with no automatic DATA retry.
+- Added loopback checks for alert receipt, interrupted replies, timeouts,
+  reconnects, immediate disconnects and DATA outcomes during cleanup.
+
 ### IMAP LOGOUT
 
 - Both IMAP APIs now flush TLS `close_notify` after the matching tagged

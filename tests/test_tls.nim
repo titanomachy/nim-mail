@@ -451,8 +451,141 @@ when defined(ssl) and not defined(nimDisableCertificateValidation):
           run client.logout()
           run client.close()
 
+  proc serverTls(): Step =
+    startTls(directory / "valid.pem", directory / "server.key")
+
+  template popQuitTests(constructor: untyped) =
+    suite "POP3 shutdown " & astToStr(constructor):
+      let ca = directory / "trusted.pem"
+      let greeting = reply("+OK ready\r\n")
+      let implicit = @[serverTls(), greeting]
+      for upgrade in [false, true]:
+        for explicit in [false, true]:
+          test (if upgrade: "STLS " else: "implicit TLS ") &
+              (if explicit: "quit then close" else: "close twice"):
+            let opening = if upgrade:
+                @[greeting, expectCommand("CAPA"), reply("+OK\r\nSTLS\r\n.\r\n"),
+                  expectCommand("STLS"), reply("+OK proceed\r\n"), serverTls()]
+              else: implicit
+            withServer(opening & @[expectCommand("QUIT"), reply("+OK bye"),
+                expectSilence(60), reply("\r\n"), expectTlsShutdown()], port):
+              let client = constructor(Loopback, port, useSsl = not upgrade,
+                                       startTls = upgrade, caFile = ca)
+              run client.connect()
+              if explicit: run client.quit()
+              else: run client.close()
+              run client.close()
+
+      test "cleanup while QUIT is pending sends no second command":
+        withServer(implicit & @[expectCommand("QUIT"), expectSilence(60),
+                                reply("+OK bye\r\n"), expectTlsShutdown()], port):
+          let client = constructor(Loopback, port, useSsl = true, caFile = ca)
+          run client.connect()
+          when client is AsyncPop3Client:
+            let pending = client.quit()
+            waitFor client.close()
+            waitFor pending
+          else:
+            callSoon(proc() {.gcsafe.} = client.close())
+            client.quit()
+
+      test "a complete refusal still ends the session":
+        withServer(implicit & @[expectCommand("QUIT"), reply("-ERR refused\r\n"),
+                               expectTlsShutdown()], port):
+          let client = constructor(Loopback, port, useSsl = true, caFile = ca)
+          run client.connect()
+          run client.quit()
+          expect IncompleteResponseError:
+            run client.noop()
+
+      test "failed QUIT after DELE is never retried and permits reconnect":
+        let client = constructor(Loopback, useSsl = true, caFile = ca,
+                                 limits = MailLimits(readTimeoutMs: 200))
+        let deleting = implicit & @[expectCommand("DELE 1"), reply("+OK\r\n"),
+                                    expectCommand("QUIT")]
+        withServer(deleting & @[reply("+OK part"), dropWithoutAlert()], port):
+          client.port = port
+          run client.connect()
+          run client.dele(1)
+          expect IncompleteResponseError:
+            run client.quit()
+          run client.close()
+        withServer(deleting & @[pauseMs(350)], port):
+          client.port = port
+          run client.connect()
+          run client.dele(1)
+          expect MailTimeoutError:
+            run client.quit()
+          expect IncompleteResponseError:
+            run client.noop()
+          run client.close()
+        withServer(implicit & @[expectCommand("QUIT"), reply("+OK bye\r\n"),
+                               dropWithoutAlert()], port):
+          client.port = port
+          run client.connect()
+          run client.quit()
+
+  template smtpQuitTests(constructor: untyped) =
+    suite "SMTP shutdown " & astToStr(constructor):
+      let ca = directory / "trusted.pem"
+      let greeting = reply("220 ready\r\n")
+      let implicit = @[serverTls(), greeting, expectCommand("QUIT")]
+      for upgrade in [false, true]:
+        test (if upgrade: "STARTTLS" else: "implicit TLS") & " multiline QUIT":
+          let opening = if upgrade:
+              @[greeting, expectCommand("EHLO local"), reply("250-local\r\n250 STARTTLS\r\n"),
+                expectCommand("STARTTLS"), reply("220 proceed\r\n"), serverTls(),
+                expectCommand("EHLO local"), reply("250-local\r\n250 SIZE 100\r\n"),
+                expectCommand("QUIT")]
+            else: implicit
+          withServer(opening & @[reply("221-first\r\n"), expectSilence(60),
+                                reply("221 bye\r\n"), expectTlsShutdown()], port):
+            let client = constructor(Loopback, port, useSsl = not upgrade,
+                                     startTls = upgrade, caFile = ca)
+            defer: client.close()
+            check run(client.connect(if upgrade: "local" else: "")).code == 220
+            let response = run(client.quit())
+            check response.code == 221
+            check response.lines == @["first", "bye"]
+            check client.capabilities.len == 0
+
+      test "refusals preserve the reply and 421 closes immediately":
+        for code in [450, 550, 421]:
+          var script = implicit & @[reply($code & " refused\r\n")]
+          if code != 421: script.add expectTlsShutdown()
+          withServer(script, port):
+            let client = constructor(Loopback, port, useSsl = true, caFile = ca)
+            discard run(client.connect())
+            check run(client.quit()).code == code
+            expect IncompleteResponseError:
+              discard run(client.ehlo("local"))
+
+      test "partial and missing replies allow reconnect and immediate peer close":
+        let client = constructor(Loopback, useSsl = true, caFile = ca,
+                                 limits = MailLimits(readTimeoutMs: 200))
+        withServer(implicit & @[reply("221-first\r\n221 part"), dropWithoutAlert()], port):
+          client.port = port
+          discard run(client.connect())
+          expect IncompleteResponseError:
+            discard run(client.quit())
+        withServer(implicit & @[pauseMs(350)], port):
+          client.port = port
+          discard run(client.connect())
+          expect MailTimeoutError:
+            discard run(client.quit())
+          expect IncompleteResponseError:
+            discard run(client.ehlo("local"))
+        withServer(implicit & @[reply("221 bye\r\n"), dropWithoutAlert()], port):
+          client.port = port
+          discard run(client.connect())
+          check run(client.quit()).code == 221
+
   try:
     certificates()
+    popQuitTests(newPop3Client)
+    popQuitTests(newAsyncPop3Client)
+    smtpQuitTests(newSmtpClient)
+    smtpQuitTests(newAsyncSmtpClient)
     logoutTests(newImapClient)
     logoutTests(newAsyncImapClient)
     shutdownControls()

@@ -189,9 +189,20 @@ budget. Use `logout()` to detect an incomplete reply or timeout. Use
 `close()` for cleanup. It logs out if the connection is still open and
 suppresses logout errors. Calling it after `logout()` is safe.
 
-The [loopback example](examples/local_tls_shutdown.nim) checks receipt of
-the alert for both the private transport and the asynchronous IMAP client.
-The default TLS suite covers both APIs over implicit TLS and STARTTLS.
+POP3 and SMTP send `close_notify` after a complete QUIT reply on verified
+TLS. Their cleanup behavior differs.
+
+- **POP3** `close()` attempts QUIT once and suppresses errors. QUIT can
+  commit pending deletions. Explicit `quit()` reports interrupted replies
+  and timeouts but returns normally on a complete `-ERR`.
+- **SMTP** `quit()` returns the full reply, including refusals. A 421 closes
+  the connection immediately. Use `defer: client.close()` for synchronous
+  local cleanup with either API. It never sends QUIT. If DATA was accepted,
+  a later QUIT failure is no reason to resend the message.
+
+The [loopback example](examples/local_tls_shutdown.nim) checks alert receipt
+for all three protocols. The TLS suite covers both APIs over implicit TLS
+and STARTTLS (STLS for POP3).
 
 ```sh
 nim c -r -d:ssl --outdir:build examples/local_tls_shutdown.nim

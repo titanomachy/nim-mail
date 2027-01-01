@@ -301,13 +301,14 @@ template smtpTests(label, constructor: untyped) =
 smtpTests("SMTP", newSmtpClient)
 smtpTests("Async SMTP", newAsyncSmtpClient)
 
-const exclusiveScript = [
+const transferScript = @[
   reply("220 ready\r\n"), expectCommand("EHLO local"), reply("250 ok\r\n"),
   expectCommand("MAIL FROM:<>"), reply("250 ok\r\n"),
   expectCommand("RCPT TO:<a@example.org>"), reply("250 ok\r\n"),
   expectCommand("DATA"), pauseMs(20), reply("354 go\r\n"),
-  expectData("original\r\n"), reply("250 queued\r\n"),
-  expectCommand("QUIT"), reply("221 bye\r\n")]
+  expectData("original\r\n")]
+const acceptedScript = transferScript & @[reply("250 queued\r\n"), expectCommand("QUIT")]
+const exclusiveScript = acceptedScript & @[reply("221 bye\r\n")]
 
 template prepareTransfer(client: untyped) =
   discard run(client.connect())
@@ -353,6 +354,28 @@ suite "Exclusive SMTP operations":
 
 template smtpStateTests(constructor: untyped) =
   suite astToStr(constructor) & " SMTP session state":
+    test "local close interrupts DATA without QUIT or retry":
+      withServer(transferScript & @[expectDisconnect()], port):
+        let client = constructor(Loopback, port)
+        prepareTransfer(client)
+        sleepAsync(150).addCallback(proc() {.gcsafe.} = client.close())
+        let delivery = run(client.sendData())
+        check delivery.recipients[0].outcome == deliveryUncertain
+        expect SmtpError:
+          discard run(client.sendData())
+
+    test "interrupted QUIT leaves accepted DATA intact":
+      withServer(acceptedScript & @[reply("221 part")], port):
+        let client = constructor(Loopback, port)
+        defer: client.close()
+        prepareTransfer(client)
+        let delivery = run(client.sendData())
+        expect IncompleteResponseError:
+          discard run(client.quit())
+        check delivery.recipients[0].outcome == deliveryAccepted
+        expect SmtpError:
+          discard run(client.sendData())
+
     test "MAIL requires a successful EHLO on this connection":
       withServer([reply("220 ready\r\n"), expectCommand("EHLO local"), reply("250 ok\r\n"),
                   expectCommand("EHLO local"), reply("550 denied\r\n"), expectDisconnect()], port):

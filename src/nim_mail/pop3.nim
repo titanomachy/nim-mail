@@ -288,12 +288,19 @@ proc uidl*(client: Pop3Client | AsyncPop3Client,
   result = parseMessageUid(resp.message)
 
 proc quit*(client: Pop3Client | AsyncPop3Client) {.multisync.} =
-  discard await client.sendCommand("QUIT")
-  client.stream.close()
+  ## Wait for the full reply (including -ERR), then flush TLS close_notify.
+  ## An interrupted reply can leave the outcome of DELE unknown.
+  # Detach before yielding so cleanup cannot issue a second QUIT.
+  let stream = move(client.stream)
+  defer: stream.close()
+  runIo(client, stream.send("QUIT\r\n"))
+  discard runIo(client, stream.readLine())
+  runIo(client, stream.shutdownAfterReply())
 
 proc close*(client: Pop3Client | AsyncPop3Client) {.multisync.} =
+  ## Attempt QUIT once and suppress errors. This can commit deletions.
   if client.stream.isOpen:
     try:
       await client.quit()
     except CatchableError:
-      client.stream.close()
+      discard

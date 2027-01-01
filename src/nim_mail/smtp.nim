@@ -404,7 +404,11 @@ proc sendData*(client: SmtpClient | AsyncSmtpClient): Future[SmtpDelivery] {.mul
       if recipient.status == rcptAccepted: outcome else: deliveryRefused))
 
 proc quit*(client: SmtpClient | AsyncSmtpClient): Future[SmtpReply] {.multisync.} =
-  ## Send QUIT and close even if the final reply is incomplete.
+  ## Return the complete QUIT reply, including refusals. Flush TLS
+  ## close_notify before returning unless 421 already closed the stream.
+  ## An incomplete reply closes the stream and raises an error.
   beginOperation(client)
   defer: client.close()
   result = runIo(client, client.stream.command("QUIT"))
+  if client.stream.isOpen:
+    runIo(client, client.stream.shutdownAfterReply())

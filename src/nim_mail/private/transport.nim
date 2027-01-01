@@ -1,6 +1,6 @@
 ## Both APIs use unbuffered async sockets so each wait, including writes,
 ## can be interrupted. Blocking callers drive the same operations with waitFor.
-import std/[asyncdispatch, asyncnet, net, options, strutils]
+import std/[asyncdispatch, asyncnet, net, options, os, strutils]
 import ../types
 
 type MailStream* = ref object
@@ -134,6 +134,15 @@ proc shutdown*(stream: MailStream): Future[void] =
   stream.close()
   result = newFuture[void]("MailStream.shutdown")
   result.complete()
+
+proc shutdownAfterReply*(stream: MailStream) {.async.} =
+  ## Preserve a complete protocol result if the peer has already left.
+  try:
+    await stream.shutdown()
+  except OSError as error:
+    # A peer may disconnect immediately after the complete final reply.
+    if not {SocketFlag.SafeDisconn}.isDisconnectionError(OSErrorCode(error.errorCode)):
+      raise
 
 proc validateTlsMode*(implicit, upgrade: bool) =
   if implicit and upgrade:
