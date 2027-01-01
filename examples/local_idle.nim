@@ -1,0 +1,22 @@
+## Run with nim c -r --outdir:build examples/local_idle.nim
+import nim_mail/imap
+import ../tests/local_server
+
+withServer([reply("* PREAUTH [CAPABILITY IMAP4rev1 IDLE] ready\r\n"),
+            expectCommand("A1 EXAMINE INBOX"), reply("A1 OK ready\r\n"),
+            expectCommand("A2 IDLE"), reply("+ listening\r\n* 2 EXISTS\r\n"),
+            expectCommand("DONE"), reply("* 1 EXPUNGE\r\nA2 OK done\r\n"),
+            expectCommand("A3 LOGOUT"), reply("A3 OK bye\r\n")], port):
+  let limits = MailLimits(readTimeoutMs: 2_000, sessionTimeoutMs: 5_000)
+  let client = newImapClient(Loopback, port, limits = limits)
+  defer: client.close()
+  client.connect()
+  discard client.examine("INBOX")
+  var updates: seq[string]
+  proc receive(update: string): bool =
+    updates.add(update)
+    false # Request DONE. Queued updates still arrive before completion.
+
+  client.idle(1_000, receive)
+  doAssert updates == @["2 EXISTS", "1 EXPUNGE"]
+  for update in updates: echo update

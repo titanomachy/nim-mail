@@ -4,7 +4,7 @@
 ## such as `search` and `fetch` take IMAP syntax directly.
 ## See the [IMAP guide](https://github.com/titanomachy/nim-mail/blob/master/docs/imap.md).
 
-import std/[net, asyncnet, asyncdispatch, monotimes, options, sets, strutils, times]
+import std/[net, asyncnet, asyncdispatch, options, sets, strutils]
 import ./types, ./private/transport
 export types
 
@@ -615,7 +615,6 @@ proc runIdle(stream: MailStream, tag: string, durationMs: int,
              onUpdate: IdleHandler) {.async.} =
   type Phase = enum waitingForContinuation, listening, finishing
   var phase = waitingForContinuation
-  var deadline: MonoTime
   var stop, completed: bool
   defer:
     # A failed callback or incomplete exchange leaves the wire out of sync.
@@ -624,30 +623,23 @@ proc runIdle(stream: MailStream, tag: string, durationMs: int,
   let budget = stream.responseBudget()
   await stream.send(tag & " IDLE\r\n")
   while true:
-    var pending: Future[string]
-    if phase == listening:
-      let remaining = (deadline - getMonoTime()).inMilliseconds
-      if not stop and remaining > 0:
-        pending = stream.readResponseLine(budget)
-        if not pending.finished:
-          stop = not (await withTimeout(pending, remaining.int))
-      if stop or remaining <= 0:
-        await stream.send("DONE\r\n")
-        phase = finishing
-    # Keep the same reader across a timed DONE, even halfway through a literal.
-    if pending == nil: pending = stream.readResponseLine(budget)
-    let line = await pending
+    if phase == listening and (stop or stream.writeDue):
+      await stream.sendScheduled()
+    let line = await stream.readResponseLine(budget)
+    if phase == listening and not stream.writePending:
+      phase = finishing
     if line.startsWith("* "):
       if line.cmpIgnoreCase("* BYE") == 0 or line.startsIgnoreCase("* BYE "):
         raise newException(IncompleteResponseError, "Server ended IMAP IDLE")
       if not onUpdate(line[2..^1]): stop = true
     elif phase == waitingForContinuation and (line == "+" or line.startsWith("+ ")):
       phase = listening
-      deadline = getMonoTime() + initDuration(milliseconds = durationMs)
+      stream.scheduleWrite("DONE\r\n", durationMs)
     elif line.startsWith(tag & " "):
       let response = taggedResponse(line, tag)
       if response.kind == irkOk and phase != finishing:
         raise newImapError("Unexpected IMAP IDLE completion")
+      stream.cancelScheduledWrite()
       completed = true
       response.checkSuccess()
       return
@@ -660,7 +652,9 @@ proc idle*(client: ImapClient | AsyncImapClient, durationMs: int,
   ## The handler receives each complete untagged response without "* " or CRLF.
   ## Return false to send DONE early. Queued updates still reach the handler
   ## until the tagged reply. Wait for idle to finish before issuing commands.
-  ## Choose a duration below the read timeout and remaining session budget.
+  ## Allow readTimeoutMs and the remaining session budget to cover durationMs
+  ## plus completion. Failed writes, handler exceptions, timeout and close
+  ## abort the connection. Await an outstanding async idle even after close.
   if durationMs < 1 or durationMs > high(int32) or onUpdate == nil:
     raise newException(ValueError, "IMAP IDLE requires a valid duration and handler")
   beginOperation(client)

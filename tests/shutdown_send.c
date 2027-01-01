@@ -25,6 +25,7 @@ ssize_t __wrap_send(int fd, const void *buf, size_t len, int flags) {
   if (fcntl(fd, F_GETFD) == -1) return -1;
   target = fd;
   calls++;
+  if (mode == 4) { errno = EPIPE; return -1; }
   if (mode == 2 || mode == 3) {
     errno = mode == 2 ? EAGAIN : EIO;
     return -1;

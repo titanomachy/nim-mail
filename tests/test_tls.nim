@@ -642,6 +642,18 @@ when defined(ssl) and not defined(nimDisableCertificateValidation):
   when defined(futureLogging):
     import std/[asyncfutures, tables]
 
+  proc checkDispatcherIdle() =
+    # withTimeout can leave inactive timers queued until their expiry.
+    # Nim 2.0 drain subtracts cumulative elapsed time on every iteration.
+    let deadline = getMonoTime() + initDuration(seconds = 2)
+    while hasPendingOperations() and getMonoTime() < deadline:
+      poll(25)
+    check not hasPendingOperations()
+    when defined(futureLogging):
+      for info, count in getFuturesInProgress():
+        checkpoint info.fromProc
+        check count == 0
+
   template lifetimeTests(constructor: untyped) =
     suite "TLS lifetime " & astToStr(constructor):
       test "repeated normal shutdown, abort and reconnect leave the dispatcher idle":
@@ -661,16 +673,7 @@ when defined(ssl) and not defined(nimDisableCertificateValidation):
               run client.quit()
             run client.close()
           check activeDescriptors() == 0
-        # withTimeout can leave inactive timers queued until their expiry.
-        # Nim 2.0 drain subtracts cumulative elapsed time on every iteration.
-        let deadline = getMonoTime() + initDuration(seconds = 2)
-        while hasPendingOperations() and getMonoTime() < deadline:
-          poll(25)
-        check not hasPendingOperations()
-        when defined(futureLogging):
-          for info, count in getFuturesInProgress():
-            checkpoint info.fromProc
-            check count == 0
+        checkDispatcherIdle()
 
       test "oversized and truncated messages abort without QUIT":
         let client = constructor(Loopback, useSsl = true, caFile = directory / "trusted.pem",
@@ -702,9 +705,57 @@ when defined(ssl) and not defined(nimDisableCertificateValidation):
 
   when defined(linux): include shutdown_writes
 
+  template idleLifetime(constructor: untyped) =
+    suite "TLS IDLE lifetime " & astToStr(constructor):
+      let opening = @[serverTls(), reply("* PREAUTH [CAPABILITY IMAP4rev1 IDLE] ready\r\n"),
+                      expectCommand("A1 IDLE"), reply("+ listening\r\n")]
+      template newListener(serverPort: Port): untyped =
+        constructor(Loopback, serverPort, useSsl = true, caFile = directory / "trusted.pem",
+          limits = MailLimits(connectTimeoutMs: 1000, readTimeoutMs: 1000))
+
+      test "expiry inside FETCH and early stop both drain queued updates":
+        withServer(opening & @[reply("* 3 FETCH (BODY[] {7}\r\nA1 "),
+                    expectCommand("DONE"), reply("OK\r\n UID 9)\r\nA1 OK done\r\n"),
+                    expectCommand("A2 IDLE"), reply("+ ready\r\n* 2 EXISTS\r\n"),
+                    expectCommand("DONE"), reply("* 1 EXPUNGE\r\nA2 OK done\r\n"),
+                    expectCommand("A3 LOGOUT"), reply("A3 OK bye\r\n"), expectTlsShutdown()], port):
+          let client = newListener(port)
+          run client.connect()
+          var updates: seq[string]
+          proc receive(update: string): bool =
+            updates.add(update)
+            update != "2 EXISTS"
+          run client.idle(90, receive)
+          run client.idle(2000, receive)
+          check updates == @["3 FETCH (BODY[] {7}\r\nA1 OK\r\n UID 9)", "2 EXISTS", "1 EXPUNGE"]
+          run client.logout()
+        check activeDescriptors() == 0
+
+      when defined(linux):
+        test "failed timed DONE settles the partial reader before returning":
+          withServer(opening & @[reply("* 1 EXISTS\r\n* 2 FETCH (BODY[] {7}\r\nabc"),
+                      expectAbort()], port):
+            let client = newListener(port)
+            run client.connect()
+            proc armFailure(update: string): bool =
+              armSend(brokenPipe.cint)
+              true
+            defer: armSend(0)
+            expect IncompleteResponseError: run client.idle(90, armFailure)
+            check sendCalls() == 1
+            check activeDescriptors() == 0
+            when defined(futureLogging):
+              for info, count in getFuturesInProgress():
+                if info.fromProc == "readResponseLine": check count == 0
+            run client.close()
+
   try:
     certificates()
     when defined(linux): shutdownWrites()
+    idleLifetime(newImapClient)
+    idleLifetime(newAsyncImapClient)
+    test "TLS IDLE releases all dispatcher futures":
+      checkDispatcherIdle()
     lifetimeTests(newPop3Client)
     lifetimeTests(newAsyncPop3Client)
     popQuitTests(newPop3Client)

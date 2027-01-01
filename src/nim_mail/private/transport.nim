@@ -1,6 +1,6 @@
 ## Both APIs use unbuffered async sockets so each wait, including writes,
 ## can be interrupted. Blocking callers drive the same operations with waitFor.
-import std/[asyncdispatch, asyncnet, net, options, os, strutils]
+import std/[asyncdispatch, asyncnet, monotimes, times, net, options, os, strutils]
 import ../types
 
 type MailStream* = ref object
@@ -11,6 +11,8 @@ type MailStream* = ref object
   session: MailSession
   buffer: string
   offset: int
+  scheduled: string
+  writeAt: MonoTime
 
 proc newMailStream*(limits: MailLimits, host: string): MailStream =
   let session = startSession(limits)
@@ -59,7 +61,7 @@ when defined(ssl) and not defined(nimDisableCertificateValidation):
     while offset < data.len:
       let count = bioRead(output, cast[cstring](addr data[offset]), (data.len - offset).cint)
       if count <= 0:
-        raise newException(MailTlsError, "Could not read TLS shutdown output")
+        raise newException(MailTlsError, "Could not read TLS output")
       offset += count
 
   proc shutdownOutput(tls: SslPtr): string =
@@ -85,7 +87,6 @@ when defined(ssl) and not defined(nimDisableCertificateValidation):
     raise newException(MailTlsError, "Incomplete TLS shutdown")
 
   when defined(posix):
-    import std/[monotimes, times]
     from std/posix import SocketHandle, send, MSG_NOSIGNAL, EINTR, EAGAIN, EWOULDBLOCK
 
     proc sendAlert(stream: MailStream, data: string) {.async.} =
@@ -252,9 +253,99 @@ proc send*(stream: MailStream, data: string) {.async.} =
   stream.requireOpen()
   timed(stream, stream.limits.readTimeoutMs, stream.socket.send(data))
 
+proc scheduleWrite*(stream: MailStream, data: string, delayMs: int) =
+  stream.writeAt = getMonoTime() + initDuration(milliseconds = delayMs)
+  stream.scheduled = data
+
+proc cancelScheduledWrite*(stream: MailStream) = stream.scheduled.setLen(0)
+
+proc writePending*(stream: MailStream): bool = stream.scheduled.len > 0
+
+proc writeDue*(stream: MailStream): bool = getMonoTime() >= stream.writeAt
+
+proc sendScheduled*(stream: MailStream) {.async.} =
+  stream.requireOpen()
+  timed(stream, stream.limits.readTimeoutMs, stream.socket.send(stream.scheduled, {}))
+  stream.cancelScheduledWrite()
+
+when defined(ssl) and not defined(nimDisableCertificateValidation):
+  when not declared(SSL_get_rbio):
+    proc SSL_get_rbio(tls: SslPtr): BIO {.cdecl, importc, dynlib: DLLSSLName.}
+
+  proc encryptScheduled(stream: MailStream): string =
+    # A raw receive already owns the next ciphertext. Never start a second
+    # reader if a renegotiation would require more input to finish this write.
+    let tls = stream.socket.sslHandle
+    ErrClearError()
+    if SSL_write(tls, stream.scheduled.cstring, stream.scheduled.len) != stream.scheduled.len:
+      raise newException(MailTlsError, "TLS scheduled write failed")
+    SSL_get_wbio(tls).drainOutput(result)
+    if result.len == 0:
+      raise newException(MailTlsError, "Missing TLS write output")
+
+proc receiveUntilWrite(stream: MailStream, deadline: MonoTime): Future[string] {.async.} =
+  # Race only the raw socket wait. No asyncnet SSL loop is suspended when
+  # the timer fires, and the same receive supplies the next record afterward.
+  stream.requireOpen()
+  let fd = AsyncFD(stream.socket.getFd())
+  let pending = fd.recv(8192)
+  try:
+    if stream.writePending and stream.writeAt < deadline:
+      let delay = (stream.writeAt - getMonoTime()).inMilliseconds.int
+      if delay > 0 and await withTimeout(pending, delay):
+        discard stream.session.waitMs(stream.limits.readTimeoutMs)
+        return pending.read()
+      stream.requireOpen()
+      var data = stream.scheduled
+      when defined(ssl) and not defined(nimDisableCertificateValidation):
+        if stream.verified: data = stream.encryptScheduled()
+      timed(stream, (deadline - getMonoTime()).inMilliseconds.int, fd.send(data, {}))
+      stream.cancelScheduledWrite()
+    return waitWithinBudget(stream, (deadline - getMonoTime()).inMilliseconds.int, pending)
+  except CatchableError as failure:
+    stream.close()
+    # Closing wakes the raw receive. Join it without masking the write error.
+    yield pending
+    raise failure
+
+proc receiveScheduled(stream: MailStream): Future[string] {.async.} =
+  let budget = stream.session.waitMs(stream.limits.readTimeoutMs)
+  let deadline = getMonoTime() + initDuration(milliseconds = budget)
+  when defined(ssl) and not defined(nimDisableCertificateValidation):
+    if stream.verified:
+      # Drain buffered plaintext first. Feed asyncnet's borrowed memory BIO
+      # directly so partial records and post-handshake traffic stay serialized.
+      result = newString(8192)
+      while true:
+        stream.requireOpen()
+        let tls = stream.socket.sslHandle
+        ErrClearError()
+        let count = SSL_read(tls, addr result[0], result.len)
+        let error = if count > 0: SSL_ERROR_NONE else: SSL_get_error(tls, count)
+        var output = ""
+        SSL_get_wbio(tls).drainOutput(output)
+        if output.len > 0:
+          let fd = AsyncFD(stream.socket.getFd())
+          timed(stream, (deadline - getMonoTime()).inMilliseconds.int, fd.send(output, {}))
+        if count > 0:
+          result.setLen(count)
+          return
+        if error == SSL_ERROR_WANT_WRITE and output.len > 0: continue
+        if error != SSL_ERROR_WANT_READ:
+          raise newException(IncompleteResponseError, "TLS response interrupted")
+        let data = await stream.receiveUntilWrite(deadline)
+        stream.requireOpen()
+        if data.len == 0: return ""
+        if bioWrite(SSL_get_rbio(tls), data.cstring, data.len.cint) != data.len:
+          raise newException(MailTlsError, "TLS input failed")
+  return await stream.receiveUntilWrite(deadline)
+
 proc refill(stream: MailStream) {.async.} =
   try:
-    stream.buffer = timed(stream, stream.limits.readTimeoutMs, stream.socket.recv(8192))
+    if stream.writePending:
+      stream.buffer = await stream.receiveScheduled()
+    else:
+      stream.buffer = timed(stream, stream.limits.readTimeoutMs, stream.socket.recv(8192))
   except OSError:
     raise newException(IncompleteResponseError, "mail response interrupted")
   stream.offset = 0

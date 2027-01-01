@@ -3,7 +3,7 @@ import std/asyncnet
 {.compile: "shutdown_send.c".}
 {.passL: "-Wl,--wrap=send".}
 
-type Fault = enum disabled, oneByte, blocked, writeError
+type Fault = enum disabled, oneByte, blocked, writeError, brokenPipe
 proc armSend(fault: cint) {.importc, cdecl.}
 proc sendCalls(): cint {.importc, cdecl.}
 proc sendTarget(): cint {.importc, cdecl.}
@@ -40,7 +40,7 @@ proc shutdownWrites() =
           of writeError:
             expect OSError: waitFor pending
             check sendCalls() == 1
-          of disabled: discard
+          of disabled, brokenPipe: discard
           check not stream.isOpen
           check pending.finished
 

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### IMAP IDLE TLS concurrency and cleanup safety
+
+- Serialize TLS reads and timed `DONE` writes while preserving split FETCH
+  literals and queued updates through tagged completion.
+- Close on failed writes, callback exceptions, timeout or abort and settle
+  the pending read before returning.
+- Test both APIs with loopback TLS, descriptor and future checks, and
+  injected Linux write failures. Document timeout sizing and add a local
+  example of early stop.
+
 ### IMAP command safety and mailbox parsing
 
 - Reject CR, LF and NUL in command headers and close on BYE greetings.

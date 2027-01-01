@@ -168,6 +168,7 @@ servers or simulated time.
 | --- | --- |
 | [local_greetings](examples/local_greetings.nim) | IMAP APPEND and STATUS after greeting, plus async POP3 connect |
 | [local_uid_sync](examples/local_uid_sync.nim) | Changed UIDVALIDITY and a missing message |
+| [local_idle](examples/local_idle.nim) | Stop IMAP IDLE early and receive a queued update after `DONE` |
 | [local_fetch](examples/local_fetch.nim) | A byte-for-byte IMAP FETCH across split reads |
 | [local_limits](examples/local_limits.nim) | IMAP literal limits, POP3 dot removal and SMTP multiline limits |
 | [session_limits](examples/session_limits.nim) | A fixed deadline across successive reads |

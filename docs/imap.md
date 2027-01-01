@@ -176,15 +176,22 @@ Use a UID search to identify messages. Pass a numbered `FETCH` update to
 The client checks the advertised `IDLE` capability, querying `CAPABILITY`
 if the current list is unknown. A missing capability or a server refusal
 raises `ImapError`. Wait for `idle` to finish before sending another command.
-Overlapping commands raise `ImapError`. Calling `close` during IDLE aborts
-the connection, as does an exception from the handler.
+Overlapping commands raise `ImapError`. Return `false` for a normal early
+stop. The client sends `DONE` once and finishes any split FETCH literal
+before returning the queued updates to your handler.
 
-The interval starts at the server's `+` continuation. On expiry the client
-sends `DONE` and waits for the matching tagged reply. Allow time for this
-reply within both [connection limits](connections.md#session-limits).
-The defaults are 5 seconds per read and 15 seconds per session. A timeout
-closes the connection. For continuous monitoring, call `idle` again within
-the session budget and reconnect and resynchronize when necessary.
+The interval starts at the server's `+` continuation. Set `readTimeoutMs`
+above `durationMs` with room for the write and tagged reply. A quiet read
+can span the entire interval and sending `DONE` does not restart its timer.
+Set `sessionTimeoutMs` to cover connection setup, authentication, earlier
+commands, the interval and completion. The example allows 65 seconds per
+read and 90 seconds for the session around a 60-second interval. The
+[defaults](connections.md#session-limits) are 5 and 15 seconds respectively.
+
+A timeout, failed `DONE` write, handler exception or explicit `close` aborts
+the connection. With an async client, still await the pending `idle` call
+to observe the failure. Reconnect and resynchronize before listening again.
+After normal completion you can repeat `idle` within the remaining budget.
 [RFC 2177](https://www.rfc-editor.org/rfc/rfc2177.html#section-3) recommends
 renewing IDLE at least every 29 minutes.
 

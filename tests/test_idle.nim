@@ -93,6 +93,7 @@ template idleTests(constructor: untyped) =
 
     test "redact rejection before or after DONE and keep the stream synchronized":
       for script in [@start & @[reply("A1 NO private\r\n")],
+                     listening & @[reply("A1 NO private\r\n")],
                      listening & @[reply("* 1 EXISTS\r\n"), expectCommand("DONE"),
                                    reply("A1 BAD private\r\n")]]:
         withServer(script & @finish, port):
@@ -186,3 +187,19 @@ suite "Async IMAP IDLE":
       waitFor client.close()
       expect IncompleteResponseError: waitFor pending
       waitFor client.close()
+
+template abortTests(constructor: untyped) =
+  suite astToStr(constructor) & " IDLE cleanup":
+    test "handler failure after timed DONE closes before returning":
+      withServer(listening & @[expectCommand("DONE"), reply("* 1 EXISTS\r\n"),
+                  expectDisconnect()], port):
+        let client = constructor(Loopback, port)
+        run client.connect()
+        proc broken(update: string): bool = raise newException(ValueError, "failed")
+        expect ValueError: run client.idle(40, broken)
+        check activeDescriptors() == 0
+        expect IncompleteResponseError: run client.noop()
+        run client.close()
+
+abortTests(newImapClient)
+abortTests(newAsyncImapClient)
