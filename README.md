@@ -14,6 +14,20 @@ or use one protocol module on its own.
 
 [API reference](https://titanomachy.github.io/nim-mail/) · [Changelog](CHANGELOG.md)
 
+## Contents
+
+- [Platform support](#platform-support)
+- [Requirements](#requirements)
+- [Installation](#installation)
+- [Quick start](#quick-start)
+- [API overview](#api-overview)
+  - [Connections](#connections)
+  - [Receiving mail](#receiving-mail)
+  - [Sending mail](#sending-mail)
+- [Examples](#examples)
+- [Development and documentation](#development-and-documentation)
+- [Attribution and license](#attribution-and-license)
+
 ## Platform support
 
 Tested on Linux x86-64 with Nim's C backend. Windows and macOS are unverified.
@@ -24,12 +38,6 @@ Tested on Linux x86-64 with Nim's C backend. Windows and macOS are unverified.
 - OpenSSL and `-d:ssl` for TLS. All sign-in methods require verified TLS.
 - Optional [OpenParser](docs/development.md#optional-mime-example) for the
   MIME example with Nim 2.2.10 or newer.
-
-## Contents
-
-[Installation](#installation) · [Quick start](#quick-start) ·
-[API overview](#api-overview) · [Examples](#examples) ·
-[Development](#development-and-documentation) · [License](#attribution-and-license)
 
 ## Installation
 
