@@ -215,10 +215,20 @@ proc verifiedTls(stream: MailStream, host, caFile: string, port: Option[Port]) {
       verifyIdentity(stream.socket, host)
       stream.verified = true
       stream.ready = true
-    except MailTimeoutError:
-      raise
-    except CatchableError:
+    except MailTimeoutError, MailTlsError:
       stream.close()
+      raise
+    except CatchableError as error:
+      stream.close()
+      # Newer asyncnet checks identity before verifyIdentity. Only translate
+      # its known diagnostics, ignoring any appended async traceback.
+      if error of SslError:
+        case error.msg.split('\n', 1)[0]
+        of "SSL Certificate check failed.":
+          raise newException(MailTlsError, "Server certificate identity mismatch")
+        of "No SSL certificate found.":
+          raise newException(MailTlsError, "Missing server certificate")
+        else: discard
       raise newException(MailTlsError, "Verified TLS connection failed")
   else:
     stream.close()
@@ -254,7 +264,21 @@ proc refill(stream: MailStream) {.async.} =
 
 type LineObserver* = proc(line: string, first: int) {.closure, gcsafe.}
 
-proc readLine*(stream: MailStream, maximum = high(int),
+type ResponseBudget* = ref object
+  metadata*, message*: int
+
+proc responseBudget*(stream: MailStream): ResponseBudget =
+  stream.requireOpen()
+  ResponseBudget(metadata: stream.limits.maxMetadataBytes,
+                 message: stream.limits.maxMessageBytes)
+
+proc consume*(stream: MailStream, remaining: var int, count: int) =
+  if count > remaining:
+    stream.close()
+    raise newException(MessageTooLargeError, "mail response exceeds byte limit")
+  remaining -= count
+
+proc readLine*(stream: MailStream, maximum: int,
                observe: LineObserver = nil): Future[string] {.async.} =
   stream.requireOpen()
   while true:
@@ -275,6 +299,14 @@ proc readLine*(stream: MailStream, maximum = high(int),
       if result.endsWith('\r'):
         result.setLen(result.len - 1)
       return
+
+proc readLine*(stream: MailStream, budget: ResponseBudget,
+               maximum = high(int)): Future[string] {.async.} =
+  result = await stream.readLine(min(maximum, budget.metadata))
+  stream.consume(budget.metadata, result.len + 2)
+
+proc readLine*(stream: MailStream): Future[string] {.async.} =
+  return await stream.readLine(stream.responseBudget())
 
 proc readBytes*(stream: MailStream, size: int): Future[string] {.async.} =
   stream.requireOpen()

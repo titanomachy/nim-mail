@@ -11,6 +11,7 @@ type
     readTimeoutMs*: int = 5_000
     sessionTimeoutMs*: int = 15_000
     maxMessageBytes*: int = 1_048_576
+    maxMetadataBytes*: int = 1_048_576 ## Per server reply, including line endings.
 
   MailSession* = object
     deadline: MonoTime
@@ -28,6 +29,9 @@ type
 proc newMailError*(msg: string): ref MailError =
   newException(MailError, msg)
 
+proc newSmtpError*(msg: string): ref SmtpError =
+  newException(SmtpError, msg)
+
 proc newPop3Error*(msg: string): ref Pop3Error =
   newException(Pop3Error, msg)
 
@@ -42,6 +46,8 @@ proc validate*(limits: MailLimits) =
   for timeout in [limits.connectTimeoutMs, limits.readTimeoutMs, limits.sessionTimeoutMs]:
     if timeout < 1 or timeout > high(int32):
       raise newException(ValueError, "mail timeouts must be 1..2147483647 ms")
+  if limits.maxMetadataBytes < 1:
+    raise newException(ValueError, "maxMetadataBytes must be positive")
   if limits.maxMessageBytes < 1:
     raise newException(ValueError, "maxMessageBytes must be positive")
 

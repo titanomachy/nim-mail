@@ -21,6 +21,7 @@ suite "Mail limits":
       for limits in [MailLimits(connectTimeoutMs: invalid),
                      MailLimits(readTimeoutMs: invalid),
                      MailLimits(sessionTimeoutMs: invalid),
+                     MailLimits(maxMetadataBytes: invalid),
                      MailLimits(maxMessageBytes: invalid)]:
         expect ValueError:
           discard newImapClient("host", limits = limits)
@@ -94,3 +95,12 @@ suite "Mail limits":
     checkFailure(Pop3Error)
     expect AuthenticationError:
       failWith(newAuthError("test"))
+
+  test "SMTP exposes TLS configuration and a typed error":
+    let implicit = newSmtpClient("host", useSsl = true, caFile = "trusted.pem")
+    let upgrade = newAsyncSmtpClient("host", startTls = true, caFile = "trusted.pem")
+    check implicit.useSsl and not implicit.startTls
+    check upgrade.startTls and not upgrade.useSsl
+    check implicit.caFile == "trusted.pem" and upgrade.caFile == implicit.caFile
+    let error: ref SmtpError = newSmtpError("rejected")
+    check error.msg == "rejected"

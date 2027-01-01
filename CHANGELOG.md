@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Transport bounds, TLS diagnostics and API consistency
+
+- Added `MailLimits.maxMetadataBytes` (1 MiB by default) for greetings and
+  cumulative IMAP, POP3 and SMTP replies. Oversized responses close the stream.
+  IMAP now checks combined FETCH data against the message limit.
+- Preserved safe TLS configuration, upgrade and certificate diagnostics while
+  keeping raw handshake errors private.
+- Exported SMTP `useSsl`, `startTls`, `caFile` and `newSmtpError`. IMAP login
+  checks for overlapping operations before checking TLS.
+- Added blocking and async loopback regressions for response limits, TLS
+  diagnostics and login conflicts, plus unit checks for the public API.
+
 ### Release preparation
 
 - Added the MIT `LICENSE` file retaining attribution for both `akvilary/mailclient`

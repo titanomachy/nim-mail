@@ -27,6 +27,14 @@ when defined(ssl) and not defined(nimDisableCertificateValidation):
       generate("x509 -req -in server.csr -CA trusted.pem -CAkey trusted.key " &
         "-CAcreateserial -extfile extensions -out " & name & ".pem")
 
+  template expectTlsDiagnostic(message: string, body: untyped) =
+    try:
+      body
+      fail()
+    except MailTlsError as error:
+      check error.msg.splitLines()[0] == message
+      check "test-secret" notin error.msg
+
   template tlsTests(constructor, greeting: untyped) =
     suite astToStr(constructor):
       test "private CA and matching DNS or IP SAN":
@@ -41,7 +49,7 @@ when defined(ssl) and not defined(nimDisableCertificateValidation):
         for ca in ["", directory / "other.pem"]:
           withServer([rejectTls(directory / "valid.pem", directory / "server.key")], port):
             let client = constructor(Loopback, port, useSsl = true, caFile = ca)
-            expect MailTlsError:
+            expectTlsDiagnostic "Verified TLS connection failed":
               run client.connect()
             expect IncompleteResponseError:
               run client.login("test-user", "test-secret")
@@ -51,11 +59,16 @@ when defined(ssl) and not defined(nimDisableCertificateValidation):
           let baseline = activeDescriptors()
           withServer([rejectTls(directory / "wrong.pem", directory / "server.key")], port):
             let client = constructor(host, port, useSsl = true, caFile = directory / "trusted.pem")
-            expect MailTlsError:
+            expectTlsDiagnostic "Server certificate identity mismatch":
               run client.connect()
             expect IncompleteResponseError:
               run client.login("test-user", "test-secret")
           check activeDescriptors() == baseline
+
+      test "invalid CA path stays private":
+        let client = constructor(Loopback, Port(1), useSsl = true, caFile = "test-secret\0")
+        expectTlsDiagnostic "Invalid TLS host or CA path":
+          run client.connect()
 
       test "stalled handshake consumes connect or session budget":
         for limits in [MailLimits(connectTimeoutMs: 100), MailLimits(sessionTimeoutMs: 100)]:
@@ -64,8 +77,12 @@ when defined(ssl) and not defined(nimDisableCertificateValidation):
             let client = constructor(Loopback, port, true, limits, directory / "trusted.pem")
             when typeof(client.connect()) is Future:
               let pending = client.connect()
-              expect IncompleteResponseError:
-                waitFor client.login("test-user", "test-secret")
+              when client is AsyncImapClient:
+                expect ImapError:
+                  waitFor client.login("test-user", "test-secret")
+              else:
+                expect IncompleteResponseError:
+                  waitFor client.login("test-user", "test-secret")
               expect MailTimeoutError:
                 waitFor pending
             else:
@@ -87,6 +104,12 @@ when defined(ssl) and not defined(nimDisableCertificateValidation):
           run client.connect()
           run client.login("alice", "secret")
           run client.close()
+
+      test "buffered plaintext stops upgrade without echoing it":
+        withServer(negotiation & @[reply(accepted & "test-secret"), expectDisconnect()], port):
+          let client = constructor(Loopback, port, startTls = true)
+          expectTlsDiagnostic "Unexpected plaintext after upgrade":
+            run client.connect()
 
       test "untrusted issuer stops upgrade":
         withServer(handshake & @[rejectTls(directory / "valid.pem", directory / "server.key")], port):

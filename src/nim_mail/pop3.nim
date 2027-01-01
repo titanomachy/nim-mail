@@ -121,29 +121,30 @@ template runIo(client: Pop3Client | AsyncPop3Client, operation: untyped): untype
     await operation
 
 proc sendCommand(client: Pop3Client | AsyncPop3Client,
-                 command: string): Future[Pop3Response] {.multisync.} =
+                 command: string,
+                 budget = client.stream.responseBudget()): Future[Pop3Response] {.multisync.} =
   runIo(client, client.stream.send(command & "\r\n"))
-  let line = runIo(client, client.stream.readLine())
+  let line = runIo(client, client.stream.readLine(budget))
   result = parseResponse(line)
 
-proc readMultiline(client: Pop3Client | AsyncPop3Client): Future[seq[string]] {.multisync.} =
-  while true:
-    let line = runIo(client, client.stream.readLine())
-    if line == ".":
-      break
-    result.add(line)
-  result = unstuffDot(result)
-
 proc sendCommandChecked(client: Pop3Client | AsyncPop3Client,
-                        command: string): Future[Pop3Response] {.multisync.} =
-  result = await client.sendCommand(command)
+                        command: string,
+                        budget = client.stream.responseBudget()): Future[Pop3Response] {.multisync.} =
+  result = await client.sendCommand(command, budget)
   if not result.ok:
     raise newPop3Error("POP3 command rejected")
 
 proc sendCommandMulti(client: Pop3Client | AsyncPop3Client,
                       command: string): Future[seq[string]] {.multisync.} =
-  discard await client.sendCommandChecked(command)
-  result = await client.readMultiline()
+  let stream = client.stream
+  let budget = stream.responseBudget()
+  discard await client.sendCommandChecked(command, budget)
+  while true:
+    let line = runIo(client, stream.readLine(budget))
+    if line == ".":
+      break
+    result.add(line)
+  result = unstuffDot(result)
 
 proc connect*(client: Pop3Client | AsyncPop3Client) {.multisync.} =
   ## Start a fresh session deadline before connecting and reading the greeting.

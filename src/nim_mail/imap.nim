@@ -398,32 +398,34 @@ func isMessageString(line: string, quote: int): bool =
   let start = line.rfind({' ', '('}, 0, last) + 1
   result = line[start..last].toUpperAscii() in ["RFC822", "RFC822.HEADER", "RFC822.TEXT"]
 
-proc readImapLine(stream: MailStream, fetchContinuation = false): Future[string] =
+proc readImapLine(stream: MailStream, budget: ResponseBudget, fetchContinuation = false): Future[string] =
   # Watch new bytes only. An escape pair consumes one decoded message byte.
   var quoted, escaped, bounded: bool
-  var count = 0
   proc observe(line: string, first: int) {.gcsafe.} =
-    if not fetchContinuation and not line.isFetchLine: return
+    if not fetchContinuation and not line.isFetchLine:
+      stream.consume(budget.metadata, line.len - first)
+      return
     for i in first..<line.len:
       if not quoted:
         if line[i] == '"':
           quoted = true
           bounded = isMessageString(line, i)
-          count = 0
       elif not escaped and line[i] == '"':
         quoted = false
       elif not escaped and line[i] == '\\':
         escaped = true
       else:
         escaped = false
-        inc count
-        if bounded and count > stream.limits.maxMessageBytes:
-          stream.close()
-          raise newException(MessageTooLargeError, "IMAP quoted message exceeds limit")
-  stream.readLine(observe = observe)
+        if bounded:
+          stream.consume(budget.message, 1)
+          continue
+      stream.consume(budget.metadata, 1)
+  # The observer sees CR but readLine consumes LF separately.
+  stream.consume(budget.metadata, 1)
+  stream.readLine(high(int), observe)
 
-proc readResponseLine(stream: MailStream): Future[string] {.async.} =
-  var line = await stream.readImapLine()
+proc readResponseLine(stream: MailStream, budget: ResponseBudget): Future[string] {.async.} =
+  var line = await stream.readImapLine(budget)
   if line == "":
     stream.close()
     raise newImapError("Empty IMAP response line")
@@ -438,12 +440,14 @@ proc readResponseLine(stream: MailStream): Future[string] {.async.} =
       break
     let litSize = stream.literalSize(line[braceStart + 1..^2])
     if preserveFraming:
+      stream.consume(budget.message, litSize)
       prefix.add(line)
       prefix.add("\r\n")
     else:
+      stream.consume(budget.metadata, litSize)
       prefix.add(line[0..<braceStart])
     prefix.add(await stream.readBytes(litSize))
-    line = await stream.readImapLine(preserveFraming)
+    line = await stream.readImapLine(budget, preserveFraming)
   if prefix.len > 0:
     prefix.add(line)
     line = move(prefix)
@@ -468,8 +472,9 @@ proc checkSuccess(response: ImapResponse) =
 proc readResponse(client: ImapClient | AsyncImapClient,
                   tag: string): Future[ImapResponse] {.multisync.} =
   var untagged: seq[string]
+  let budget = client.stream.responseBudget()
   while true:
-    let line = runIo(client, client.stream.readResponseLine())
+    let line = runIo(client, client.stream.readResponseLine(budget))
     if line.startsWith(tag & " "):
       result = taggedResponse(line, tag)
       result.untagged = move(untagged)
@@ -567,8 +572,8 @@ proc login*(client: ImapClient | AsyncImapClient,
             username, password: string) {.multisync.} =
   ## LOGIN requires verified TLS and printable ASCII credentials.
   ## Reject LOGINDISABLED before transmitting either credential.
-  client.stream.requireTls()
   beginOperation(client)
+  client.stream.requireTls()
   let command = "LOGIN " & quotedArgument(username) & " " & quotedArgument(password)
   if client.capabilities.len == 0:
     await client.refreshCapabilities()
@@ -608,20 +613,21 @@ proc runIdle(stream: MailStream, tag: string, durationMs: int,
     # A failed callback or incomplete exchange leaves the wire out of sync.
     if not completed: stream.close()
 
+  let budget = stream.responseBudget()
   await stream.send(tag & " IDLE\r\n")
   while true:
     var pending: Future[string]
     if phase == listening:
       let remaining = (deadline - getMonoTime()).inMilliseconds
       if not stop and remaining > 0:
-        pending = stream.readResponseLine()
+        pending = stream.readResponseLine(budget)
         if not pending.finished:
           stop = not (await withTimeout(pending, remaining.int))
       if stop or remaining <= 0:
         await stream.send("DONE\r\n")
         phase = finishing
     # Keep the same reader across a timed DONE, even halfway through a literal.
-    if pending == nil: pending = stream.readResponseLine()
+    if pending == nil: pending = stream.readResponseLine(budget)
     let line = await pending
     if line.startsWith("* "):
       if line.cmpIgnoreCase("* BYE") == 0 or line.startsIgnoreCase("* BYE "):

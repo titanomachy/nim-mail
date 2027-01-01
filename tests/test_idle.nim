@@ -113,6 +113,7 @@ template idleTests(constructor: untyped) =
         run client.connect()
         proc receive(update: string): bool =
           expect ImapError: run client.noop()
+          expect ImapError: run client.login("alice", "secret")
           expect ImapError: run client.append("INBOX", "data")
           expect ImapError: run client.logout()
           expect ImapError: run client.connect()

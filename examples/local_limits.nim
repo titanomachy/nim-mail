@@ -23,3 +23,12 @@ withServer([reply("+OK ready\r\n"), expectCommand("RETR 1"),
   waitFor client.connect()
   let message = waitFor client.retr(1)
   echo "POP3 returned ", message.len, " bytes after dot removal"
+
+# Each SMTP line fits individually. Together they exceed the reply limit.
+withServer([reply("220-first\r\n220-second\r\n"), expectDisconnect()], port):
+  let client = newSmtpClient(Loopback, port, limits = MailLimits(maxMetadataBytes: 20))
+  defer: client.close()
+  try:
+    discard client.connect()
+  except MessageTooLargeError:
+    echo "SMTP closed the connection when the reply exceeded 20 bytes"

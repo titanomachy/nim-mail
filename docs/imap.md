@@ -257,7 +257,8 @@ tagged completion raises `IncompleteResponseError`.
 The parser accepts mixed-case response keywords and decodes escaped quotes
 and backslashes in quoted FETCH values. Malformed attribute lists and duplicate
 attributes raise `ImapError`. Both quoted message data and literals are subject
-to `maxMessageBytes`. For quoted data the client counts decoded bytes as they
+to one `maxMessageBytes` budget across all FETCH entries in a reply.
+For quoted data the client counts decoded bytes as they
 arrive, so an escape pair counts as one byte.
 
 Run the [32-byte loopback example](../examples/local_fetch.nim) without an account.

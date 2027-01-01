@@ -122,8 +122,10 @@ upgrade. Set the port explicitly. Both modes verify the server against
 system roots or a per-connection PEM `caFile`. See the [port table](docs/connections.md).
 
 The default `MailLimits` allow 5 seconds to connect, 5 seconds per socket
-wait, 15 seconds for the whole session and 1 MiB per message. The session
-clock keeps running between commands. Set limits on each client separately.
+wait and 15 seconds for the whole session, including time between commands.
+Each client has separate 1 MiB defaults for message data (`maxMessageBytes`)
+and server reply metadata (`maxMetadataBytes`). For large IMAP or POP3
+listings, raise the metadata limit before connecting.
 
 ### Receiving mail
 
@@ -167,7 +169,7 @@ servers or simulated time.
 | [local_greetings](examples/local_greetings.nim) | Blocking IMAP and async POP3 connections |
 | [local_uid_sync](examples/local_uid_sync.nim) | Changed UIDVALIDITY and a missing message |
 | [local_fetch](examples/local_fetch.nim) | A byte-for-byte IMAP FETCH across split reads |
-| [local_limits](examples/local_limits.nim) | IMAP size rejection and POP3 dot removal |
+| [local_limits](examples/local_limits.nim) | IMAP literal limits, POP3 dot removal and SMTP multiline limits |
 | [session_limits](examples/session_limits.nim) | A fixed deadline across successive reads |
 | [local_smtp](examples/local_smtp.nim) | Greeting, EHLO capabilities and QUIT |
 | [local_envelope](examples/local_envelope.nim) | Mixed RCPT replies and uncertain delivery |

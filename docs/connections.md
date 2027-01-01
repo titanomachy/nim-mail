@@ -58,6 +58,10 @@ and a nonempty password that may include spaces. APOP takes a 32-digit
 hexadecimal digest. Invalid arguments raise `ValueError`. Rejected sign-ins
 raise `AuthenticationError` without including server text.
 
+A `MailTlsError` can identify an invalid host or CA path, buffered plaintext
+after an upgrade, a missing certificate or an identity mismatch. Other
+handshake failures use a generic diagnostic to keep low-level details private.
+
 ## Session limits
 
 All clients start a monotonic session deadline in `connect()`. The
@@ -76,7 +80,16 @@ By default, connection and read waits each have 5 seconds, a session has
 15 seconds, and a message may contain up to 1 MiB. Constructors raise
 `ValueError` for nonpositive limits or timeouts over 2,147,483,647 ms.
 
+`maxMetadataBytes` defaults to 1 MiB per greeting or reply. It includes
+line endings, IMAP untagged lines and tagged completion, POP3 status and
+terminator lines for CAPA, LIST and UIDL, and all SMTP continuations.
+SMTP also enforces its 512-byte reply line limit. Each command gets a fresh
+budget from the limits captured at connect.
+
 IMAP checks each advertised literal length before reading its data.
+FETCH literals and decoded quoted message bytes share `maxMessageBytes`
+across the entire response. Request smaller batches if needed. Other
+literals count toward metadata and still obey the individual literal limit.
 Malformed or overflowing lengths raise `ImapError`. POP3 checks the size of
 the message returned by `retr` or `top` as it arrives. The count includes
 CRLF between lines and excludes extra transparency dots and the final

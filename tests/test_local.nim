@@ -36,6 +36,12 @@ template runClientCall(call: untyped): untyped =
 
 template greetingTests(label, constructor, script: untyped) =
   suite label:
+    test "unterminated greeting exceeds metadata limit":
+      withServer([reply(repeat('x', 33)), expectDisconnect()], port):
+        let client = constructor(Loopback, port, limits = MailLimits(maxMetadataBytes: 32))
+        expect MessageTooLargeError:
+          runClientCall(client.connect())
+
     test "read a split greeting":
       withServer(script, port):
         let client = constructor(Loopback, port)
@@ -452,3 +458,55 @@ template fetchSyntaxTests(constructor: untyped) =
 
 fetchSyntaxTests(newImapClient)
 fetchSyntaxTests(newAsyncImapClient)
+
+template responseBounds(imapClient, popClient, smtpClient: untyped) =
+  suite astToStr(imapClient) & " response budgets":
+    let limits = MailLimits(maxMetadataBytes: 32)
+
+    test "IMAP accounts for all untagged lines and literal framing":
+      for data in [repeat("* 1 EXISTS\r\n", 3), "* OK " & repeat('x', 32),
+                   "* ID ({2}\r\nab {2}\r\ncd {20}\r\n"]:
+        withServer([reply("* OK ready\r\n"), expectCommand("A1 NOOP"),
+                    reply(data), expectDisconnect()], port):
+          let client = imapClient(Loopback, port, limits = limits)
+          runClientCall(client.connect())
+          expect MessageTooLargeError:
+            runClientCall(client.noop())
+
+    test "IMAP rejects cumulative FETCH data before reading the next literal":
+      for data in [" BODY[HEADER] {2}\r\n", ")\r\n* 2 FETCH (BODY[] {2}\r\n"]:
+        withServer([reply("* OK ready\r\n"), expectCommand("A1 NOOP"),
+                    reply("* 1 FETCH (BODY[] {2}\r\nab" & data), expectDisconnect()], port):
+          let client = imapClient(Loopback, port, limits = small)
+          runClientCall(client.connect())
+          expect MessageTooLargeError:
+            runClientCall(client.noop())
+
+    test "POP3 metadata includes status and each data line":
+      for command in ["CAPA", "LIST", "UIDL"]:
+        withServer([reply("+OK ready\r\n"), expectCommand(command),
+                    reply("+OK\r\n" & repeat("1 2\r\n", 6)), expectDisconnect()], port):
+          let client = popClient(Loopback, port, limits = limits, startTls = command == "CAPA")
+          expect MessageTooLargeError:
+            runClientCall(client.connect())
+            if command == "LIST": discard runClientCall(client.list())
+            if command == "UIDL": discard runClientCall(client.uidl())
+
+    test "each POP3 reply can fill the metadata budget exactly":
+      let exact = MailLimits(maxMessageBytes: 1, maxMetadataBytes: 13)
+      withServer([reply("+OK ready\r\n"), expectCommand("LIST"),
+                  reply("+OK\r\n1 2\r\n.\r\n"), expectCommand("QUIT"),
+                  reply("+OK bye\r\n")], port):
+        let client = popClient(Loopback, port, limits = exact)
+        defer: runClientCall(client.close())
+        runClientCall(client.connect())
+        check runClientCall(client.list()).len == 1
+
+    test "SMTP bounds short continuation lines together":
+      withServer([reply(repeat("220-\r\n", 6)), expectDisconnect()], port):
+        let client = smtpClient(Loopback, port, limits = limits)
+        expect MessageTooLargeError:
+          discard runClientCall(client.connect())
+
+responseBounds(newImapClient, newPop3Client, newSmtpClient)
+responseBounds(newAsyncImapClient, newAsyncPop3Client, newAsyncSmtpClient)

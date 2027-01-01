@@ -52,8 +52,8 @@ type
     host*: string
     port*: Port
     limits*: MailLimits
-    useSsl, startTls: bool
-    caFile: string
+    useSsl*, startTls*: bool
+    caFile*: string
     capabilities*: seq[string] ## Uppercase keywords with original parameters.
 
   SmtpClient* = SmtpClientBase[Socket]
@@ -95,15 +95,16 @@ proc enhancedPrefix(text: string, code: int): string =
   return token
 
 proc readReply(stream: MailStream): Future[SmtpReply] {.async.} =
+  let budget = stream.responseBudget()
   while true:
     # RFC 5321 limits reply lines to 512 bytes including CRLF.
-    let line = await stream.readLine(511)
+    let line = await stream.readLine(budget, 511)
     if line.len < 3 or line[0] notin {'2'..'5'} or line[1] notin {'0'..'5'} or
         line[2] notin Digits or (line.len > 3 and line[3] notin {' ', '-'}):
-      raise newException(SmtpError, "malformed SMTP reply")
+      raise newSmtpError("malformed SMTP reply")
     let code = parseInt(line[0..2])
     if result.code != 0 and result.code != code:
-      raise newException(SmtpError, "inconsistent SMTP reply codes")
+      raise newSmtpError("inconsistent SMTP reply codes")
     result.code = code
     var text = if line.len > 4: line[4..^1] else: ""
     let enhanced = enhancedPrefix(text, code)
@@ -139,7 +140,7 @@ proc validateIdentity(identity: string) =
 template beginOperation(client: untyped) =
   # waitFor can also re-enter a blocking client through a dispatcher callback.
   if client.busy:
-    raise newException(SmtpError, "SMTP operation already in progress")
+    raise newSmtpError("SMTP operation already in progress")
   client.busy = true
   defer: client.busy = false
 
@@ -194,7 +195,7 @@ proc connect*(client: SmtpClient | AsyncSmtpClient,
       runIo(client, client.stream.upgrade(client.host, client.caFile))
       let secure = await client.negotiate(startTlsIdentity)
       if secure.code != 250:
-        raise newException(SmtpError, "SMTP EHLO failed after STARTTLS")
+        raise newSmtpError("SMTP EHLO failed after STARTTLS")
   except CatchableError:
     client.close()
     raise
@@ -289,18 +290,18 @@ proc mailParameters(message: string, internationalPath: bool,
     raise newException(ValueError, "invalid SMTP message")
   if body.hasHighBytes:
     if "8BITMIME" notin capabilities:
-      raise newException(SmtpError, "SMTP requires 8BITMIME")
+      raise newSmtpError("SMTP requires 8BITMIME")
     result.add(" BODY=8BITMIME")
   if internationalPath or headers.hasHighBytes:
     if "SMTPUTF8" notin capabilities:
-      raise newException(SmtpError, "SMTP requires SMTPUTF8")
+      raise newSmtpError("SMTP requires SMTPUTF8")
     result.add(" SMTPUTF8")
 
 proc envelopeCommand(stream: MailStream, line: string): Future[SmtpReply] {.async.} =
   result = await stream.command(line)
   if result.code div 100 == 3:
     stream.close()
-    raise newException(SmtpError, "unexpected SMTP continuation during envelope")
+    raise newSmtpError("unexpected SMTP continuation during envelope")
 
 proc beginEnvelope*(client: SmtpClient | AsyncSmtpClient, message, returnPath: string,
                     recipients: seq[string]): Future[SmtpEnvelope] {.multisync.} =
@@ -323,7 +324,7 @@ proc beginEnvelope*(client: SmtpClient | AsyncSmtpClient, message, returnPath: s
   if not stream.isOpen:
     raise newException(IncompleteResponseError, "mail connection closed")
   if client.phase == needsEhlo:
-    raise newException(SmtpError, "SMTP requires a successful EHLO before MAIL")
+    raise newSmtpError("SMTP requires a successful EHLO before MAIL")
   if message.len > stream.limits.maxMessageBytes:
     raise newException(MessageTooLargeError, "SMTP message exceeds configured limit")
   let parameters = mailParameters(canonicalMessage(message),
@@ -334,7 +335,7 @@ proc beginEnvelope*(client: SmtpClient | AsyncSmtpClient, message, returnPath: s
     let reset = runIo(client, stream.command("RSET"))
     if reset.code != 250:
       client.close()
-      raise newException(SmtpError, "SMTP transaction reset failed")
+      raise newSmtpError("SMTP transaction reset failed")
     client.phase = readyForMail
   result.senderReply = runIo(client, stream.envelopeCommand("MAIL FROM:<" & returnPath & ">" & parameters))
   if result.senderReply.code div 100 != 2:
@@ -372,7 +373,7 @@ proc transfer(client: SmtpClient | AsyncSmtpClient, message: string): Future[Opt
     return some(permission)
   if permission.code != 354:
     stream.close()
-    raise newException(SmtpError, "unexpected SMTP DATA response")
+    raise newSmtpError("unexpected SMTP DATA response")
 
   # Once the terminator may have reached the server, retry risks duplicates.
   try:
@@ -394,7 +395,7 @@ proc sendData*(client: SmtpClient | AsyncSmtpClient): Future[SmtpDelivery] {.mul
   beginOperation(client)
   let envelope = move(client.transaction)
   if envelope.pending.isNone:
-    raise newException(SmtpError, "no pending SMTP envelope")
+    raise newSmtpError("no pending SMTP envelope")
   result.reply = runIo(client, client.transfer(envelope.pending.get.message))
   let outcome =
     if result.reply.isNone: deliveryUncertain
