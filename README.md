@@ -1,6 +1,5 @@
 # nim-mail
 
-[![CI](https://github.com/titanomachy/nim-mail/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/titanomachy/nim-mail/actions/workflows/ci.yml)
 [![Coverage](https://titanomachy.github.io/nim-mail/coverage.svg)](https://github.com/titanomachy/nim-mail/actions/workflows/ci.yml)
 
 Read mail with IMAP or POP3 and send it with SMTP from Nim. Each protocol
