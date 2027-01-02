@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### IMAP IDLE deadlines
+
+- Raise `MailTimeoutError` when a scheduled read or write has less than
+  one millisecond left. Sending `DONE` preserves the original read deadline.
+- Test both clients over plaintext and verified TLS for timeout cleanup,
+  a single timed `DONE` and reconnect. Cover the 1 ms read limit separately.
+
 ### IMAP greetings, search results and mailbox counters
 
 - Close invalid greetings before capability negotiation. Accept complete

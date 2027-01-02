@@ -6,8 +6,8 @@ template run(call: untyped): untyped =
   else: call
 
 when defined(ssl) and not defined(nimDisableCertificateValidation):
-  import std/[base64, logging, monotimes, os, osproc, strutils, tempfiles, times]
-  import local_server
+  import std/[base64, logging, os, osproc, strutils, tempfiles]
+  import local_server, idle_deadlines
 
   let directory = createTempDir("nim-mail-", "")
   proc generate(args: string) =
@@ -705,18 +705,6 @@ when defined(ssl) and not defined(nimDisableCertificateValidation):
   when defined(futureLogging):
     import std/[asyncfutures, tables]
 
-  proc checkDispatcherIdle() =
-    # withTimeout can leave inactive timers queued until their expiry.
-    # Nim 2.0 drain subtracts cumulative elapsed time on every iteration.
-    let deadline = getMonoTime() + initDuration(seconds = 2)
-    while hasPendingOperations() and getMonoTime() < deadline:
-      poll(25)
-    check not hasPendingOperations()
-    when defined(futureLogging):
-      for info, count in getFuturesInProgress():
-        checkpoint info.fromProc
-        check count == 0
-
   template lifetimeTests(constructor: untyped) =
     suite "TLS lifetime " & astToStr(constructor):
       test "repeated normal shutdown, abort and reconnect leave the dispatcher idle":
@@ -775,6 +763,9 @@ when defined(ssl) and not defined(nimDisableCertificateValidation):
       template newListener(serverPort: Port): untyped =
         constructor(Loopback, serverPort, useSsl = true, caFile = directory / "trusted.pem",
           limits = MailLimits(connectTimeoutMs: 1000, readTimeoutMs: 1000))
+
+      test "quiet and post-DONE timeouts abort and allow reconnect":
+        checkIdleTimeouts(newListener(Port(0)), @[serverTls()], @[expectTlsShutdown()])
 
       test "expiry inside FETCH and early stop both drain queued updates":
         withServer(opening & @[reply("* 3 FETCH (BODY[] {7}\r\nA1 "),

@@ -201,8 +201,8 @@ when defined(macosx) or defined(freebsd) or defined(netbsd) or defined(dragonfly
 proc connectDeadline(stream: MailStream): MonoTime =
   getMonoTime() + initDuration(milliseconds = stream.limits.connectTimeoutMs)
 
-proc remainingMs(deadline: MonoTime): int =
-  result = (deadline - getMonoTime()).inMilliseconds.int
+proc remainingMs(deadline: MonoTime, now = getMonoTime()): int =
+  result = (deadline - now).inMilliseconds.int
   if result < 1:
     raise newException(MailTimeoutError, "mail connection deadline exhausted")
 
@@ -340,15 +340,15 @@ proc receiveUntilWrite(stream: MailStream, deadline: MonoTime): Future[string] {
     if stream.writePending and stream.writeAt < deadline:
       let delay = (stream.writeAt - getMonoTime()).inMilliseconds.int
       if delay > 0 and await withTimeout(pending, delay):
-        discard stream.session.waitMs(stream.limits.readTimeoutMs)
+        discard stream.session.waitMs(deadline.remainingMs())
         return pending.read()
       stream.requireOpen()
       var data = stream.scheduled
       when defined(ssl) and not defined(nimDisableCertificateValidation):
         if stream.verified: data = stream.encryptScheduled()
-      timed(stream, (deadline - getMonoTime()).inMilliseconds.int, fd.send(data, {}))
+      timed(stream, deadline.remainingMs(), fd.send(data, {}))
       stream.cancelScheduledWrite()
-    return waitWithinBudget(stream, (deadline - getMonoTime()).inMilliseconds.int, pending)
+    return waitWithinBudget(stream, deadline.remainingMs(), pending)
   except CatchableError as failure:
     stream.close()
     # Closing wakes the raw receive. Join it without masking the write error.
@@ -356,8 +356,10 @@ proc receiveUntilWrite(stream: MailStream, deadline: MonoTime): Future[string] {
     raise failure
 
 proc receiveScheduled(stream: MailStream): Future[string] {.async.} =
-  let budget = stream.session.waitMs(stream.limits.readTimeoutMs)
-  let deadline = getMonoTime() + initDuration(milliseconds = budget)
+  # DONE and any TLS output share the original read and session deadlines.
+  let now = getMonoTime()
+  let budget = stream.session.waitMs(stream.limits.readTimeoutMs, now)
+  let deadline = now + initDuration(milliseconds = budget)
   when defined(ssl) and not defined(nimDisableCertificateValidation):
     if stream.verified:
       # Drain buffered plaintext first. Feed asyncnet's borrowed memory BIO
@@ -373,7 +375,7 @@ proc receiveScheduled(stream: MailStream): Future[string] {.async.} =
         SSL_get_wbio(tls).drainOutput(output)
         if output.len > 0:
           let fd = AsyncFD(stream.socket.getFd())
-          timed(stream, (deadline - getMonoTime()).inMilliseconds.int, fd.send(output, {}))
+          timed(stream, deadline.remainingMs(), fd.send(output, {}))
         if count > 0:
           result.setLen(count)
           return

@@ -203,7 +203,11 @@ commands, the interval and completion. The example allows 65 seconds per
 read and 90 seconds for the session around a 60-second interval. The
 [defaults](connections.md#session-limits) are 5 and 15 seconds respectively.
 
-A timeout, failed `DONE` write, handler exception or explicit `close` aborts
+When less than one whole millisecond remains for a scheduled wait or write,
+`idle` raises `MailTimeoutError` and closes the connection. An invalid
+duration or handler raises `ValueError` before the command starts.
+
+A failed `DONE` write, handler exception or explicit `close` also aborts
 the connection. With an async client, still await the pending `idle` call
 to observe the failure. Reconnect and resynchronize before listening again.
 After normal completion you can repeat `idle` within the remaining budget.

@@ -1,6 +1,6 @@
 import std/[asyncdispatch, strutils, unittest]
 import nim_mail/imap
-import local_server
+import local_server, idle_deadlines
 
 template run(call: untyped): untyped =
   when typeof(call) is Future: waitFor call
@@ -14,6 +14,12 @@ const
 
 proc keepListening(update: string): bool = true
 proc stopListening(update: string): bool = false
+
+suite "Plaintext IDLE deadlines":
+  test "quiet and post-DONE timeouts abort and allow reconnect":
+    checkIdleTimeouts(newImapClient(Loopback), @[], @[])
+    checkIdleTimeouts(newAsyncImapClient(Loopback), @[], @[])
+    checkDispatcherIdle()
 
 template idleTests(constructor: untyped) =
   suite astToStr(constructor) & " IDLE":

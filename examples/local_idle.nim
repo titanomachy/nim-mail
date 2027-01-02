@@ -25,3 +25,17 @@ withServer([reply("* PREAUTH [CAPABILITY IMAP4rev1 IDLE] ready\r\n"),
   client.idle(100, receive)
   doAssert updates.len == 2
   for update in updates: echo update
+
+# A shorter read limit can end a quiet session before DONE is due.
+withServer([reply("* PREAUTH [CAPABILITY IMAP4rev1 IDLE] ready\r\n"),
+            expectCommand("A1 EXAMINE INBOX"), reply("A1 OK ready\r\n"),
+            expectCommand("A2 IDLE"), reply("+ listening\r\n"),
+            expectAbort()], port):
+  let client = newImapClient(Loopback, port, limits = MailLimits(readTimeoutMs: 500))
+  defer: client.close()
+  client.connect()
+  discard client.examine("INBOX")
+  try:
+    client.idle(2_000, proc(update: string): bool = true)
+  except MailTimeoutError:
+    echo "IDLE timed out. Reconnect and resynchronize the mailbox."

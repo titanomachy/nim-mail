@@ -137,6 +137,10 @@ UIDVALIDITY with the UIDs for each account and mailbox. Both `search` and
 `uidSearch` return an empty sequence for an explicit empty result and raise
 `ImapError` if the server omits the [SEARCH response](docs/imap.md#search-criteria).
 
+For [IMAP IDLE](docs/imap.md#live-mailbox-updates), leave time for `DONE`
+and its reply within both the read and session limits. If either expires,
+`idle` raises `MailTimeoutError` and closes the connection.
+
 For [POP3 downloads](docs/pop3.md#download-messages-once), keep the identifiers
 from `uidl()` across sessions and pass the current message number to `retr()`.
 Wait for each [POP3 operation](docs/pop3.md#one-operation-per-client) to
