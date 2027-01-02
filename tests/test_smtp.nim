@@ -1,4 +1,4 @@
-import std/[asyncdispatch, options, strutils, unittest]
+import std/[asyncdispatch, atomics, options, strutils, unittest]
 import nim_mail
 import local_server
 
@@ -357,11 +357,24 @@ suite "Exclusive SMTP operations":
 template smtpStateTests(constructor: untyped) =
   suite astToStr(constructor) & " SMTP session state":
     test "local close interrupts DATA without QUIT or retry":
-      withServer(transferScript & @[expectDisconnect()], port):
+      var received: Atomic[bool]
+      withServer(transferScript & @[signal(received), expectDisconnect()], port):
         let client = constructor(Loopback, port)
         prepareTransfer(client)
-        sleepAsync(150).addCallback(proc() {.gcsafe.} = client.close())
+        # Interrupt only the final reply, after the server verified the DATA terminator.
+        var finished = false
+        proc closeAfterData() {.async.} =
+          while not finished:
+            if received.load():
+              client.close()
+              return
+            await sleepAsync(5)
+        let closing = closeAfterData()
+        defer:
+          finished = true
+          waitFor closing
         let delivery = run(client.sendData())
+        check closing.finished
         check delivery.recipients[0].outcome == deliveryUncertain
         expect SmtpError:
           discard run(client.sendData())

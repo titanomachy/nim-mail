@@ -12,12 +12,12 @@ const
   TimeoutMs = 3000
 
 type
-  Action = enum sendBytes, readCommand, readData, delay, checkSilence, bareEof, disconnect, readEof, readAbort, sendTlsShutdown, readTlsShutdown, handshake, expectRejection
+  Action = enum sendBytes, readCommand, readData, signal, delay, checkSilence, bareEof, disconnect, readEof, readAbort, sendTlsShutdown, readTlsShutdown, handshake, expectRejection
   Step* = object
     action: Action
     data, key: string
     milliseconds: Natural
-    sent: ptr Atomic[bool]
+    flag: ptr Atomic[bool]
 
   Session = object
     listener: Socket
@@ -35,6 +35,9 @@ func expectCommand*(command: string): Step =
 func expectData*(message: string): Step =
   ## Compare the canonical message after undoing SMTP transparency.
   Step(action: readData, data: message)
+
+proc signal*(flag: var Atomic[bool]): Step =
+  Step(action: signal, flag: addr flag)
 
 func pauseMs*(milliseconds: Natural): Step =
   Step(action: delay, milliseconds: milliseconds)
@@ -78,7 +81,7 @@ when defined(ssl):
 
   proc sendTlsShutdown*(sent: var Atomic[bool]): Step =
     ## Signal the client only after the server has sent its alert.
-    Step(action: sendTlsShutdown, sent: addr sent)
+    Step(action: sendTlsShutdown, flag: addr sent)
 
   func expectTlsShutdown*(withinMs: Positive = TimeoutMs): Step =
     ## Require a peer close_notify without intervening application bytes.
@@ -146,6 +149,7 @@ proc serve(session: ptr Session) {.thread.} =
         else:
           raise newException(IOError, "TLS server requires -d:ssl")
       of sendBytes: peer.send(step.data)
+      of signal: step.flag[].store(true)
       of delay: sleep(step.milliseconds)
       of checkSilence:
         var pending = @[peer.getFd()]
@@ -167,7 +171,7 @@ proc serve(session: ptr Session) {.thread.} =
           ErrClearError()
           if not peer.isSsl or SSL_shutdown(peer.sslHandle) < 0:
             raise newException(IOError, "Server TLS shutdown failed")
-          step.sent[].store(true)
+          step.flag[].store(true)
         else:
           raise newException(IOError, "TLS server requires -d:ssl")
       of readTlsShutdown:
