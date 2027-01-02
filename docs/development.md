@@ -32,7 +32,12 @@ nim c -r -d:ssl --outdir:build examples/local_greetings.nim
 
 ```text
 IMAP capabilities: @["IMAP4rev1"]
+2 messages, 0 recent, 0 unseen
+Next predicted UID: 3
 POP3 greeting: ready
+First POP3 message ID: sample-id
+Downloaded bytes: 6
+Mailbox count after download: 1
 ```
 
 ## TLS shutdown

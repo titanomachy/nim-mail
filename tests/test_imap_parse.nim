@@ -107,6 +107,23 @@ suite "parseMailboxList":
     check result.len == 0
 
 suite "parseSelectResponse":
+  test "only numbered updates set counts, regardless of OK response text":
+    let status = parseSelectResponse(@[
+      "12 eXiStS", "2 rEcEnT", "99 messages EXISTS", "3 NOTRECENT",
+      "OK [UIDVALIDITY 42] recent", "ok [UidNext 55] EXISTS"])
+    check status.exists == 12
+    check status.recent == 2
+    check status.uidValidity == 42
+    check status.uidNext == 55
+
+  test "numbered updates accept zero and reject overflow":
+    let status = parseSelectResponse(@["1 EXISTS", "0 EXISTS", "0 RECENT"])
+    check status.exists == 0
+    check status.recent == 0
+    for kind in ["EXISTS", "RECENT"]:
+      expect ImapError:
+        discard parseSelectResponse(@["4294967296 " & kind])
+
   test "full SELECT response":
     let lines = @[
       "172 EXISTS",

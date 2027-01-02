@@ -60,8 +60,10 @@ mailbox arguments, sequence sets and search expressions. The higher-level
 | `connect(client)` | Connect to server, read greeting, extract capabilities |
 | `close(client)` | Gracefully disconnect (sends LOGOUT if connected) |
 
-A BYE greeting closes the stream and raises `ImapError`. Both OK and PREAUTH
-greetings can supply capabilities.
+The greeting must start with `* OK` or `* PREAUTH`, ignoring case. The
+status token must end at a space or the end of the line. Both greetings
+can supply capabilities. Any other greeting closes the stream and raises
+`ImapError` before capability negotiation.
 
 ### Authentication
 
@@ -101,8 +103,15 @@ includes both quotes and `{4}\r\nBox ` ends in a space. A space delimiter
 stays a space and NIL becomes an empty string. See the
 [loopback example](../examples/local_mailboxes.nim).
 
-STATUS accepts quoted mailbox names containing
-parentheses. An incomplete STATUS list or invalid UIDNEXT raises `ImapError`.
+STATUS accepts quoted mailbox names containing parentheses. MESSAGES,
+RECENT and UNSEEN accept unsigned decimal counts including zero. UIDNEXT
+and UIDVALIDITY must be positive with no leading zeroes. All must fit both
+an unsigned 32-bit integer and Nim's `int`. An incomplete list or invalid
+value raises `ImapError`.
+
+SELECT and EXAMINE take EXISTS and RECENT counts from numbered updates
+such as `* 2 EXISTS`. In `* OK [UIDVALIDITY 42] recent`, the last word is
+descriptive text. The mailbox has UIDVALIDITY 42.
 
 ### Message operations
 
@@ -296,7 +305,11 @@ nim c -r --outdir:build examples/local_fetch.nim
 
 ### SEARCH criteria
 
-Pass IMAP search syntax to `search` or `uidSearch`.
+Pass IMAP search syntax to `search` or `uidSearch`. Both return an empty
+sequence for an explicit `* SEARCH` with no matches. A tagged success
+without an untagged SEARCH response raises `ImapError`, as do invalid
+identifiers and tagged rejections. Once the tagged reply has been read,
+you can issue another command on the same connection.
 
 ```nim
 # Simple searches

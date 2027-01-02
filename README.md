@@ -72,6 +72,7 @@ nim c -r --outdir:build examples/local_uid_sync.nim
 ```text
 UID 3 disappeared after the search
 UID 42 returned 7 bytes
+No unseen messages
 ```
 
 The [example](examples/local_uid_sync.nim) handles a mailbox whose UIDVALIDITY
@@ -132,8 +133,11 @@ listings, raise the metadata limit before connecting.
 ### Receiving mail
 
 For [IMAP synchronization](docs/imap.md#read-only-synchronization), store
-UIDVALIDITY with the UIDs for each account and mailbox. For
-[POP3 downloads](docs/pop3.md#download-messages-once), keep the identifiers
+UIDVALIDITY with the UIDs for each account and mailbox. Both `search` and
+`uidSearch` return an empty sequence for an explicit empty result and raise
+`ImapError` if the server omits the [SEARCH response](docs/imap.md#search-criteria).
+
+For [POP3 downloads](docs/pop3.md#download-messages-once), keep the identifiers
 from `uidl()` across sessions and pass the current message number to `retr()`.
 Wait for each [POP3 operation](docs/pop3.md#one-operation-per-client) to
 finish before starting another on the same client. Overlap raises `Pop3Error`.

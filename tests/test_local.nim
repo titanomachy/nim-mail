@@ -21,6 +21,7 @@ suite "Local server":
       check peer.recv(1, 1000) == ""
 
 const
+  CanUpgrade = defined(ssl) and not defined(nimDisableCertificateValidation)
   ImapGreeting = [
     reply("* OK [CAPA"), pauseMs(5), reply("BILITY IMAP4rev1] ready\r\n"),
     expectCommand("A1 LOGOUT"), reply("* BYE closing\r\nA1 OK done\r\n")]
@@ -447,7 +448,7 @@ template snapshotTests(constructor: untyped) =
   suite astToStr(constructor) & " UID validation":
     test "mixed case keywords preserve mailbox, UID and literal bytes":
       withServer([reply("* OK ready\r\n"), expectCommand("A1 EXAMINE MiXeD"),
-                  reply("* ok [UidValidity 4294967295] valid\r\nA1 oK done\r\n"),
+                  reply("* ok [UidValidity 4294967295] recent\r\nA1 oK done\r\n"),
                   expectCommand("A2 UID SEARCH ALL"),
                   reply("* search 4294967295\r\nA2 ok done\r\n"),
                   expectCommand("A3 UID FETCH 4294967295 (UID BODY.PEEK[])"),
@@ -553,6 +554,9 @@ template responseBounds(imapClient, popClient, smtpClient: untyped) =
 
     test "POP3 metadata includes status and each data line":
       for command in ["CAPA", "LIST", "UIDL"]:
+        # CAPA is sent only during STLS negotiation, which requires verified TLS.
+        if command == "CAPA" and not CanUpgrade:
+          continue
         withServer([reply("+OK ready\r\n"), expectCommand(command),
                     reply("+OK\r\n" & repeat("1 2\r\n", 6)), expectDisconnect()], port):
           let client = popClient(Loopback, port, limits = limits, startTls = command == "CAPA")
@@ -614,10 +618,60 @@ template mailboxTests(constructor: untyped) =
         expect ImapError: discard runClientCall(client.store("1", "FLAGS", []))
         expect ImapError: discard runClientCall(client.uidStore("42", "FLAGS", []))
 
-    test "BYE closes the connection during greeting":
-      withServer([reply("* bye unavailable\r\n"), expectDisconnect()], port):
+    test "invalid greetings disconnect before capability negotiation":
+      for greeting in ["* bye", "* NO", "* BAD", "* 1 EXISTS", "* OKAY",
+                       "* PREAUTHENTICATED", "* OK\t", "OK"]:
+        withServer([reply(greeting & " private-text\r\n"), expectDisconnect()], port):
+          let client = constructor(Loopback, port, startTls = CanUpgrade)
+          try:
+            runClientCall(client.connect())
+            fail()
+          except ImapError as error:
+            check "private-text" notin error.msg
+
+    test "bare and mixed case greeting tokens preserve capabilities":
+      for greeting in ["* oK", "* PrEaUtH", "* oK [Capability IDLE] ready",
+                       "* pReAuTh [CAPABILITY IDLE] ready"]:
+        withServer([reply(greeting & "\r\n"), expectCommand("A1 LOGOUT"),
+                    reply("A1 OK bye\r\n")], port):
+          let client = constructor(Loopback, port)
+          defer: runClientCall(client.close())
+          runClientCall(client.connect())
+          check ("IDLE" in client.capabilities) == ("IDLE" in greeting)
+
+    test "SEARCH distinguishes missing, invalid, rejected and empty results":
+      withServer([reply("* OK ready\r\n"), expectCommand("A1 SEARCH ALL"),
+                  reply("* SEARCHING 1\r\nA1 OK done\r\n"),
+                  expectCommand("A2 SEARCH ALL"), reply("* SEARCH 0\r\nA2 OK done\r\n"),
+                  expectCommand("A3 SEARCH ALL"), reply("* SEARCH 2\r\nA3 NO refused\r\n"),
+                  expectCommand("A4 SEARCH ALL"), reply("* sEaRcH\r\nA4 OK done\r\n"),
+                  expectCommand("A5 SEARCH ALL"), reply("* Search 1 4\r\nA5 OK done\r\n"),
+                  expectCommand("A6 LOGOUT"), reply("A6 OK bye\r\n")], port):
         let client = constructor(Loopback, port)
-        expect ImapError: runClientCall(client.connect())
+        defer: runClientCall(client.close())
+        runClientCall(client.connect())
+        for attempt in 1..3:
+          expect ImapError: discard runClientCall(client.search("ALL"))
+        check runClientCall(client.search("ALL")).len == 0
+        check runClientCall(client.search("ALL")) == @[1, 4]
+
+    test "STATUS rejects invalid counts and leaves the next command synchronized":
+      for item in ["MESSAGES", "RECENT", "UNSEEN"]:
+        for value in ["-1", "+1", "1_2", "x", "4294967296", "99999999999999999999"]:
+          withServer([reply("* OK ready\r\n"),
+                      expectCommand("A1 STATUS INBOX (" & item & ")"),
+                      reply("* STATUS INBOX (" & item & " " & value & ")\r\nA1 OK done\r\n"),
+                      expectCommand("A2 STATUS INBOX (MESSAGES RECENT UNSEEN)"),
+                      reply("* status INBOX (Messages 4294967295 Recent 0 Unseen 03)\r\nA2 OK done\r\n"),
+                      expectCommand("A3 LOGOUT"), reply("A3 OK bye\r\n")], port):
+            let client = constructor(Loopback, port)
+            defer: runClientCall(client.close())
+            runClientCall(client.connect())
+            expect ImapError: discard runClientCall(client.status("INBOX", [item]))
+            let info = runClientCall(client.status("INBOX", ["MESSAGES", "RECENT", "UNSEEN"]))
+            check info.exists == 4294967295
+            check info.recent == 0
+            check info.unseen == 3
 
     test "reject unsafe headers and oversized literals before allocating a tag":
       withServer([reply("* PREAUTH ready\r\n"),

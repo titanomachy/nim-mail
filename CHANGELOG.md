@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### IMAP greetings, search results and mailbox counters
+
+- Close invalid greetings before capability negotiation. Accept complete
+  OK and PREAUTH tokens regardless of case.
+- Raise `ImapError` for missing SEARCH results and invalid STATUS counts.
+  Explicit empty results and zero counts remain valid.
+- Read numbered EXISTS and RECENT updates separately from OK text so
+  EXAMINE retains UIDVALIDITY. Cover both clients with loopback tests and
+  update the local greeting and UID synchronization examples.
+
 ### IMAP LIST and LSUB literal mailbox names
 
 - Preserve spaces, quotes and backslashes in literal names on both clients.

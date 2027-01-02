@@ -99,14 +99,24 @@ func startsIgnoreCase(line, prefix: string): bool =
 func isSearch(line: string): bool =
   line.cmpIgnoreCase("SEARCH") == 0 or line.startsIgnoreCase("SEARCH ")
 
-func parseIdentifier(value: string): int =
-  # nz-number uses decimal digits only, without a sign or leading zero.
-  if value.len notin 1..10 or value[0] == '0' or not value.allCharsInSet(Digits):
-    raise newImapError("Invalid IMAP identifier")
-  let number = parseBiggestInt(value)
-  if number > high(uint32).int64 or number > high(int).int64:
-    raise newImapError("IMAP identifier out of range")
+func parseCount(value: string): int =
+  const limit = min(high(uint32).int64, high(int).int64)
+  if value.len == 0:
+    raise newImapError("Missing IMAP number")
+  var number = 0'i64
+  for digit in value:
+    if digit notin Digits:
+      raise newImapError("Invalid IMAP number")
+    number = number * 10 + (ord(digit) - ord('0'))
+    if number > limit:
+      raise newImapError("IMAP number out of range")
   result = int(number)
+
+func parseIdentifier(value: string): int =
+  # Unlike counts, nz-number forbids zero and leading zeroes.
+  if value.len notin 1..10 or value[0] == '0':
+    raise newImapError("Invalid IMAP identifier")
+  result = parseCount(value)
 
 func fetchOffset(line: string, start = 0): int =
   # Match only a numbered FETCH response, never text in a status response.
@@ -224,19 +234,17 @@ proc parseMailboxList*(lines: seq[string]): seq[MailboxInfo] =
       result.add(parseMailboxListLine(line))
 
 proc parseSelectResponse*(lines: seq[string]): MailboxStatus =
+  ## Read numbered EXISTS and RECENT updates independently of OK response text.
   for line in lines:
     let stripped = line.strip()
     let upper = stripped.toUpperAscii()
-    if upper.endsWith("EXISTS"):
-      let parts = stripped.split(' ')
-      if parts.len >= 1:
-        try: result.exists = parseInt(parts[0])
-        except ValueError: discard
-    elif upper.endsWith("RECENT"):
-      let parts = stripped.split(' ')
-      if parts.len >= 1:
-        try: result.recent = parseInt(parts[0])
-        except ValueError: discard
+    if upper.len > 0 and upper[0] in Digits:
+      let fields = upper.split(' ', 1)
+      if fields.len == 2 and fields[0].allCharsInSet(Digits):
+        case fields[1]
+        of "EXISTS": result.exists = parseCount(fields[0])
+        of "RECENT": result.recent = parseCount(fields[0])
+        else: discard
     elif upper.startsWith("FLAGS "):
       result.flags = parseFlags(stripped[6..^1])
     elif upper.startsWith("OK [PERMANENTFLAGS "):
@@ -539,7 +547,8 @@ proc readCapabilityCode(client: ImapClientBase, text: string) =
       client.capabilities = parseCapabilities(text[12..<stop])
 
 proc connect*(client: ImapClient | AsyncImapClient) {.multisync.} =
-  ## Start a fresh session deadline before connecting and reading the greeting.
+  ## Start a fresh session deadline. Only untagged OK and PREAUTH greetings
+  ## are accepted. Other greetings close the stream and raise ImapError.
   beginOperation(client)
   client.stream.close()
   validateTlsMode(client.useSsl, client.startTls)
@@ -547,14 +556,13 @@ proc connect*(client: ImapClient | AsyncImapClient) {.multisync.} =
   runIo(client, client.stream.open(client.host, client.port, client.useSsl, client.caFile))
   client.capabilities.setLen(0)
   let greeting = runIo(client, client.stream.readLine())
-  if greeting.cmpIgnoreCase("* BYE") == 0 or greeting.startsIgnoreCase("* BYE "):
-    client.stream.close()
-    raise newImapError("IMAP server refused connection")
-  if not greeting.startsWith("* "):
+  let fields = greeting.split(' ', 2)
+  if fields.len < 2 or fields[0] != "*" or
+      fields[1].toUpperAscii() notin ["OK", "PREAUTH"]:
     client.stream.close()
     raise newImapError("Invalid IMAP greeting")
-  if greeting.startsIgnoreCase("* OK ") or greeting.startsIgnoreCase("* PREAUTH "):
-    client.readCapabilityCode(greeting[greeting.find(' ', 2) + 1..^1])
+  if fields.len == 3:
+    client.readCapabilityCode(fields[2])
   if client.startTls:
     try:
       await client.refreshCapabilities()
@@ -706,15 +714,9 @@ proc statusCommand(client: ImapClient | AsyncImapClient,
       var i = 0
       while i < parts.len - 1:
         case parts[i].toUpperAscii()
-        of "MESSAGES":
-          try: result.exists = parseInt(parts[i + 1])
-          except ValueError: discard
-        of "RECENT":
-          try: result.recent = parseInt(parts[i + 1])
-          except ValueError: discard
-        of "UNSEEN":
-          try: result.unseen = parseInt(parts[i + 1])
-          except ValueError: discard
+        of "MESSAGES": result.exists = parseCount(parts[i + 1])
+        of "RECENT": result.recent = parseCount(parts[i + 1])
+        of "UNSEEN": result.unseen = parseCount(parts[i + 1])
         of "UIDNEXT":
           result.uidNext = parseIdentifier(parts[i + 1])
         of "UIDVALIDITY":
@@ -725,12 +727,12 @@ proc statusCommand(client: ImapClient | AsyncImapClient,
 # Materialize openArray arguments before entering an async iterator.
 proc status*(client: ImapClient, mailbox: string,
              items: openArray[string]): MailboxStatus =
-  ## Query mailbox counters. Malformed lists and identifiers raise ImapError.
+  ## Query mailbox counters. Malformed lists, counts and identifiers raise ImapError.
   client.statusCommand(mailbox, "(" & items.join(" ") & ")")
 
 proc status*(client: AsyncImapClient, mailbox: string,
              items: openArray[string]): Future[MailboxStatus] =
-  ## Query mailbox counters asynchronously.
+  ## Query mailbox counters asynchronously. Invalid counts raise ImapError.
   client.statusCommand(mailbox, "(" & items.join(" ") & ")")
 
 proc create*(client: ImapClient | AsyncImapClient,
@@ -762,13 +764,17 @@ proc fetch*(client: ImapClient | AsyncImapClient,
             items: string): Future[ImapResponse] {.multisync.} =
   result = await client.sendCommandChecked("FETCH " & sequence & " " & items)
 
-proc search*(client: ImapClient | AsyncImapClient,
-             criteria: string): Future[SearchResult] {.multisync.} =
-  let resp = await client.sendCommandChecked("SEARCH " & criteria)
-  for line in resp.untagged:
+proc requiredSearch(response: ImapResponse): SearchResult =
+  for line in response.untagged:
     if line.isSearch:
       return parseSearchResponse(line)
-  result = @[]
+  raise newImapError("Missing SEARCH response")
+
+proc search*(client: ImapClient | AsyncImapClient,
+             criteria: string): Future[SearchResult] {.multisync.} =
+  ## Return matching sequence numbers. A missing SEARCH reply raises ImapError.
+  let resp = await client.sendCommandChecked("SEARCH " & criteria)
+  result = requiredSearch(resp)
 
 proc storeCommand(command, sequence, action: string, flags: openArray[string]): string =
   # Materialize the borrowed flags before sendCommandChecked can suspend.
@@ -858,11 +864,9 @@ proc uidFetch*(client: ImapClient | AsyncImapClient,
 
 proc uidSearch*(client: ImapClient | AsyncImapClient,
                 criteria: string): Future[SearchResult] {.multisync.} =
+  ## Return matching UIDs. A missing SEARCH reply raises ImapError.
   let resp = await client.sendCommandChecked("UID SEARCH " & criteria)
-  for line in resp.untagged:
-    if line.isSearch:
-      return parseSearchResponse(line)
-  raise newImapError("Missing UID SEARCH response")
+  result = requiredSearch(resp)
 
 proc examineUids*(client: ImapClient | AsyncImapClient, mailbox: string):
     Future[tuple[uidValidity: int, uids: SearchResult]] {.multisync.} =
