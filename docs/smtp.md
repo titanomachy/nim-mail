@@ -102,14 +102,21 @@ empty if the sender or all recipients were refused, or if a 421 closed the
 session. No message bytes have been sent. QUIT abandons the transaction.
 
 Each connection needs a successful EHLO before MAIL, including after a
-reconnect. If a previous envelope is still open, `beginEnvelope` sends
-`RSET` before starting a new one. This includes the case where every
-recipient was refused. A refused reset closes the connection and raises
-`SmtpError`. Starting a new envelope abandons the previous pending message.
+reconnect. Once `beginEnvelope` takes ownership of the client, it cancels
+the previous pending transfer. If validation fails, the client sends no
+commands and `sendData()` raises `SmtpError`. Correct the input and call
+`beginEnvelope` again. A call rejected because the client is busy leaves
+the active operation untouched.
+
+After validation, the client sends one `RSET` if a server transaction is
+still open, even if every recipient was refused. A refused reset closes
+the connection and raises `SmtpError`.
 
 Before MAIL, the client checks `maxMessageBytes` against the original input.
 Use lines of at most 998 bytes without NUL. Separate headers from the body
-with a blank line. Input without that separator counts as body text.
+with a blank line. A leading blank line ends an empty header section.
+For example, `\ncafé\n\nhello` needs only `8BITMIME` with ASCII addresses.
+Both paragraphs are body text. Input without a separator also counts as body text.
 Non-ASCII addresses or headers require `SMTPUTF8`. An 8-bit body requires
 `8BITMIME`. A missing extension raises `SmtpError` before transmission.
 Invalid UTF-8 in an address or header raises `ValueError`. The body may
@@ -132,9 +139,10 @@ the server already queued the message. Avoid logging reply text because
 servers can echo private data.
 
 The [mixed recipient example](../examples/local_envelope.nim) runs two
-independent loopback submissions with an 8-second deadline each. The first
-server confirms delivery with 250. The second reads the entire message
-and disconnects. Only Ada, whose RCPT succeeded, gets `deliveryUncertain`.
+independent loopback submissions with an 8-second deadline each. Both
+replace a draft after correcting an invalid recipient. The first server
+confirms acceptance with 250. The second reads the entire message and
+disconnects. Only Ada, whose RCPT succeeded, gets `deliveryUncertain`.
 
 ```sh
 nim c -r --outdir:build examples/local_envelope.nim

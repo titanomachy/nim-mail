@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### SMTP envelope replacement and headerless messages
+
+- Cancel pending DATA when a replacement starts, even if local validation
+  fails. Defer RSET until the next valid envelope and preserve active work
+  when a competing call is rejected.
+- Treat all paragraphs after a leading blank line as body bytes. With ASCII
+  paths, 8-bit content needs only 8BITMIME.
+- Cover both clients with loopback tests and demonstrate replacement after
+  an invalid recipient in `examples/local_envelope.nim`.
+
 ### POP3 sign-off after deletion
 
 - Reject blank and malformed QUIT replies with a redacted `Pop3Error`.

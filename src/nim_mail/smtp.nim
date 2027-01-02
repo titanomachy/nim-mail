@@ -283,7 +283,8 @@ func canonicalMessage(message: string): string =
 
 proc mailParameters(message: string, internationalPath: bool,
                     capabilities: seq[string]): string =
-  let separator = message.find("\r\n\r\n")
+  # An empty first line ends the headers before any paragraph breaks.
+  let separator = if message.startsWith("\r\n"): -1 else: message.find("\r\n\r\n")
   let headers = if separator < 0: "" else: message[0..<separator]
   let body = if separator < 0: message else: message[separator + 4..^1]
   if not validUtf8Text(headers) or '\0' in message:
@@ -309,8 +310,12 @@ proc beginEnvelope*(client: SmtpClient | AsyncSmtpClient, message, returnPath: s
   ## addresses and an empty returnPath for <>. Validate before sending MAIL.
   ## Non-ASCII paths or headers require SMTPUTF8 and 8-bit bodies require
   ## 8BITMIME. Input without a blank separator is treated as body text.
+  ## A leading blank line starts the body immediately.
+  ## Once this call owns the client, even a validation failure cancels the
+  ## previous pending transfer. Only a valid replacement sends RSET.
   ## Message headers never determine routing. No DATA or message bytes are sent.
   beginOperation(client)
+  client.transaction = SmtpEnvelope()
   if returnPath.len > 0:
     validateMailbox(returnPath)
   if recipients.len == 0:
@@ -329,7 +334,6 @@ proc beginEnvelope*(client: SmtpClient | AsyncSmtpClient, message, returnPath: s
     raise newException(MessageTooLargeError, "SMTP message exceeds configured limit")
   let parameters = mailParameters(canonicalMessage(message),
                                   internationalPath, client.capabilities)
-  client.transaction = SmtpEnvelope()
   if client.phase == envelopeOpen:
     # Even an envelope with no accepted recipients is still open at the server.
     let reset = runIo(client, stream.command("RSET"))

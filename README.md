@@ -146,7 +146,9 @@ shows how to decode text and compose a multipart message with an attachment.
 After a successful EHLO and any required authentication, give
 `beginEnvelope` the message, return path and recipients separately.
 Check the sender and recipient replies. When `pending.isSome`, call
-`sendData()` once on the same client.
+`sendData()` once on the same client. Starting a replacement cancels the
+pending message even if validation fails. Correct the input and call
+`beginEnvelope` again before sending.
 
 | Outcome | What to do |
 | --- | --- |
@@ -156,7 +158,7 @@ Check the sender and recipient replies. When `pending.isSome`, call
 
 Run [the SMTP example](examples/local_envelope.nim) to compare a confirmed
 submission with one that loses its final reply. See the [SMTP guide](docs/smtp.md#smtp-envelopes)
-for 8BITMIME, SMTPUTF8 and per-recipient handling.
+for empty headers, 8BITMIME, SMTPUTF8 and per-recipient handling.
 
 ```sh
 nim c -r --outdir:build examples/local_envelope.nim

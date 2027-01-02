@@ -397,6 +397,91 @@ template smtpStateTests(constructor: untyped) =
             discard run(client.beginEnvelope("body", "", @["a@example.org"]))
           client.close()
 
+    test "failed replacements abandon DATA and defer reset until valid MAIL":
+      for failure in ["sender", "recipient", "size", "content", "8BITMIME", "SMTPUTF8"]:
+        withServer([reply("220 ready\r\n"), expectCommand("EHLO local"), reply("250 ok\r\n"),
+                    expectCommand("MAIL FROM:<>"), reply("250 ok\r\n"),
+                    expectCommand("RCPT TO:<old@example.org>"), reply("250 ok\r\n"),
+                    expectCommand("RSET"), reply("250 reset\r\n"),
+                    expectCommand("MAIL FROM:<>"), reply("250 ok\r\n"),
+                    expectCommand("RCPT TO:<new@example.org>"), reply("250 ok\r\n"),
+                    expectCommand("DATA"), reply("354 go\r\n"), expectData("new\r\n"),
+                    reply("250 queued\r\n"), expectCommand("QUIT"), reply("221 bye\r\n")], port):
+          let client = constructor(Loopback, port, limits = MailLimits(maxMessageBytes: 32))
+          defer: client.close()
+          discard run(client.connect())
+          discard run(client.ehlo("local"))
+          let original = run(client.beginEnvelope("old", "", @["old@example.org"]))
+          check original.pending.isSome
+          let recipients = @["new@example.org"]
+          case failure
+          of "sender":
+            expect ValueError:
+              discard run(client.beginEnvelope("new", "bad sender", recipients))
+          of "recipient":
+            expect ValueError:
+              discard run(client.beginEnvelope("new", "", @["bad recipient"]))
+          of "size":
+            expect MessageTooLargeError:
+              discard run(client.beginEnvelope(repeat('x', 33), "", recipients))
+          of "content":
+            expect ValueError:
+              discard run(client.beginEnvelope("new\0", "", recipients))
+          of "8BITMIME":
+            expect SmtpError:
+              discard run(client.beginEnvelope("\r\ncafé\r\n\r\nhello", "", recipients))
+          else:
+            expect SmtpError:
+              discard run(client.beginEnvelope("new", "é@example.org", recipients))
+          expect SmtpError:
+            discard run(client.sendData())
+          discard run(client.beginEnvelope("new", "", recipients))
+          let delivery = run(client.sendData())
+          check delivery.recipients.len == 1
+          check delivery.recipients[0].recipient.address == recipients[0]
+          check delivery.recipients[0].outcome == deliveryAccepted
+          discard run(client.quit())
+
+    test "missing 8BITMIME leaves the server transaction untouched until QUIT":
+      withServer([reply("220 ready\r\n"), expectCommand("EHLO local"),
+                  reply("250-host\r\n250 SMTPUTF8\r\n"),
+                  expectCommand("MAIL FROM:<>"), reply("250 ok\r\n"),
+                  expectCommand("RCPT TO:<a@example.org>"), reply("250 ok\r\n"),
+                  expectCommand("QUIT"), reply("221 bye\r\n")], port):
+        let client = constructor(Loopback, port)
+        defer: client.close()
+        prepareTransfer(client)
+        for message in ["\r\ncafé\r\n\r\nhello", "\ncafé\n\nhello", "\n\xff\n\nhello"]:
+          expect SmtpError:
+            discard run(client.beginEnvelope(message, "", @["b@example.org"]))
+          expect SmtpError:
+            discard run(client.sendData())
+        discard run(client.quit())
+
+    test "a leading blank line makes every paragraph body data":
+      for (message, canonical) in [
+          ("\r\ncafé\r\n\r\nhello", "\r\ncafé\r\n\r\nhello\r\n"),
+          ("\ncafé\n\nhello", "\r\ncafé\r\n\r\nhello\r\n"),
+          ("\n\xff\n\nhello", "\r\n\xff\r\n\r\nhello\r\n")]:
+        withServer([reply("220 ready\r\n"), expectCommand("EHLO local"),
+                    reply("250-host\r\n250 8BITMIME\r\n"),
+                    expectCommand("MAIL FROM:<> BODY=8BITMIME"), reply("250 ok\r\n"),
+                    expectCommand("RCPT TO:<a@example.org>"), reply("250 ok\r\n"),
+                    expectCommand("DATA"), reply("354 go\r\n"), expectData(canonical),
+                    reply("250 queued\r\n"), expectCommand("QUIT"), reply("221 bye\r\n")], port):
+          let client = constructor(Loopback, port)
+          defer: client.close()
+          discard run(client.connect())
+          discard run(client.ehlo("local"))
+          let recipients = @["a@example.org"]
+          expect SmtpError:
+            discard run(client.beginEnvelope("Subject: café\n\nhello", "", recipients))
+          expect SmtpError:
+            discard run(client.beginEnvelope(message, "é@example.org", recipients))
+          discard run(client.beginEnvelope(message, "", recipients))
+          check run(client.sendData()).recipients[0].outcome == deliveryAccepted
+          discard run(client.quit())
+
     test "reset rejected and abandoned envelopes, then reuse completed DATA":
       for scenario in ["all rejected", "abandoned", "DATA refused", "reset refused"]:
         var script = @[reply("220 ready\r\n"), expectCommand("EHLO local"), reply("250 ok\r\n"),
