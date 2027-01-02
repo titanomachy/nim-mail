@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### IMAP LIST and LSUB literal mailbox names
+
+- Preserve spaces, quotes and backslashes in literal names on both clients.
+  Quoted names still decode escapes.
+- Cover split and empty literals, truncation, size limits and subsequent
+  commands with parser and loopback tests. Show the returned names in
+  `examples/local_mailboxes.nim`.
+
 ### SMTP envelope replacement and headerless messages
 
 - Cancel pending DATA when a replacement starts, even if local validation

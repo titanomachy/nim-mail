@@ -71,6 +71,15 @@ suite "parseMailboxListLine":
     let info = parseMailboxListLine("LIST (\\Noselect) NIL \"\"")
     check info.delimiter == ""
 
+  test "mailbox literals use byte lengths and bypass quoted decoding":
+    for name in ["\"Hello\"", "Box ", " Box", "a\\b", "", "é"]:
+      for verb in ["LIST", "LSUB"]:
+        let line = verb & " () NIL {" & $name.len & "}\r\n" & name
+        check parseMailboxListLine(line).name == name
+    check parseMailboxListLine("LIST () NIL Inbox").name == "Inbox"
+    expect IncompleteResponseError:
+      discard parseMailboxListLine("LSUB () NIL {4}\r\nBox")
+
 suite "parseMailboxList":
   test "multiple mailboxes":
     let lines = @[

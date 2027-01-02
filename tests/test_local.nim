@@ -636,6 +636,47 @@ template mailboxTests(constructor: untyped) =
         expect MessageTooLargeError: runClientCall(client.append("INBOX", "12345"))
         runClientCall(client.append("INBOX", "a\r\nb"))
 
+    test "LIST and LSUB preserve split literal names through the next command":
+      withServer([reply("* OK ready\r\n"), expectCommand("A1 LIST \"\" \"*\""),
+                  reply("* LIST () \" \" {7}\r\n\"He"), pauseMs(5),
+                  reply("llo\"\r\n* LIST () NIL {4}\r\nBox \r\nA1 OK done\r\n"),
+                  expectCommand("A2 LSUB \"\" \"*\""),
+                  reply("* lsub () NIL {4}\r\n "), pauseMs(5),
+                  reply("a\\b\r\n* LSUB () NIL {0}\r\n\r\nA2 OK done\r\n"),
+                  expectCommand("A3 NOOP"), reply("A3 OK done\r\n"),
+                  expectCommand("A4 LOGOUT"), reply("A4 OK bye\r\n")], port):
+        let client = constructor(Loopback, port)
+        defer: runClientCall(client.close())
+        runClientCall(client.connect())
+        let boxes = runClientCall(client.list())
+        require boxes.len == 2
+        check boxes[0].delimiter == " "
+        check boxes[0].name == "\"Hello\""
+        check boxes[1].name == "Box "
+        let subscribed = runClientCall(client.lsub())
+        require subscribed.len == 2
+        check subscribed[0].name == " a\\b"
+        check subscribed[1].name == ""
+        runClientCall(client.noop())
+
+    test "truncated mailbox literal fails":
+      withServer([reply("* OK ready\r\n"), expectCommand("A1 LSUB \"\" \"*\""),
+                  reply("* LSUB () NIL {4}\r\nBox"), dropConnection()], port):
+        let client = constructor(Loopback, port)
+        runClientCall(client.connect())
+        expect IncompleteResponseError: discard runClientCall(client.lsub())
+
+    test "literal and cumulative metadata limits close before reading the payload":
+      let marker = "* LIST () NIL {4}\r\n"
+      let first = marker & "Box \r\n"
+      for (limits, data) in [(small, marker),
+          (MailLimits(maxMetadataBytes: first.len + marker.len + 3), first & marker)]:
+        withServer([reply("* OK ready\r\n"), expectCommand("A1 LIST \"\" \"*\""),
+                    reply(data), expectDisconnect()], port):
+          let client = constructor(Loopback, port, limits = limits)
+          runClientCall(client.connect())
+          expect MessageTooLargeError: discard runClientCall(client.list())
+
     test "LIST decodes a quoted delimiter and mailbox":
       withServer([reply("* OK ready\r\n"), expectCommand("A1 LIST \"\" \"*\""),
                   reply("* LIST () \" \" \"a\\\"b\\\\c\"\r\nA1 OK done\r\n"),

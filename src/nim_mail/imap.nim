@@ -168,12 +168,30 @@ proc takeQuoted(data: string, offset: var int): string =
     inc offset
   raise newImapError("Unterminated quoted IMAP value")
 
+proc parseLiteralLength(digits: string): int =
+  if digits.len == 0 or not digits.allCharsInSet(Digits):
+    raise newImapError("Invalid IMAP literal length")
+  try:
+    result = parseInt(digits)
+  except ValueError:
+    raise newImapError("Invalid IMAP literal length")
+
+proc takeLiteral(data: string, offset: var int): string =
+  let markerEnd = data.find("}\r\n", offset)
+  if markerEnd < 0:
+    raise newException(IncompleteResponseError, "Incomplete IMAP literal marker")
+  let size = parseLiteralLength(data[offset + 1..<markerEnd])
+  let start = markerEnd + 3
+  if size > data.len - start:
+    raise newException(IncompleteResponseError, "Incomplete IMAP literal")
+  offset = start + size
+  result = data[start..<offset]
+
 proc parseMailboxListLine*(line: string): MailboxInfo =
-  ## Parse `LIST (\HasNoChildren) "." "INBOX"` or `LIST (\HasNoChildren) "." INBOX`
+  ## Parse LIST or LSUB without the untagged prefix. Include the literal
+  ## marker and CRLF for literal names. Only quoted names decode escapes.
   var s = line
-  if s.startsIgnoreCase("LIST "):
-    s = s[5..^1]
-  elif s.startsIgnoreCase("LSUB "):
+  if s.startsIgnoreCase("LIST ") or s.startsIgnoreCase("LSUB "):
     s = s[5..^1]
 
   # Parse flags (...)
@@ -181,7 +199,7 @@ proc parseMailboxListLine*(line: string): MailboxInfo =
   let flagEnd = s.find(')')
   if flagStart >= 0 and flagEnd > flagStart:
     result.flags = parseFlags(s[flagStart..flagEnd])
-    s = s[flagEnd + 1..^1].strip()
+    s = s[flagEnd + 1..^1].strip(trailing = false)
 
   var offset = 0
   if s.startsWith('"'):
@@ -195,8 +213,10 @@ proc parseMailboxListLine*(line: string): MailboxInfo =
   while offset < s.len and s[offset] == ' ': inc offset
   if offset < s.len and s[offset] == '"':
     result.name = takeQuoted(s, offset)
+  elif offset < s.len and s[offset] == '{':
+    result.name = takeLiteral(s, offset)
   else:
-    result.name = s[offset..^1]
+    result.name = s[offset..^1].strip(leading = false)
 
 proc parseMailboxList*(lines: seq[string]): seq[MailboxInfo] =
   for line in lines:
@@ -242,25 +262,6 @@ proc parseSelectResponse*(lines: seq[string]): MailboxStatus =
       if bracket > 0:
         try: result.unseen = parseInt(s[0..bracket - 1])
         except ValueError: discard
-
-proc parseLiteralLength(digits: string): int =
-  if digits.len == 0 or not digits.allCharsInSet(Digits):
-    raise newImapError("Invalid IMAP literal length")
-  try:
-    result = parseInt(digits)
-  except ValueError:
-    raise newImapError("Invalid IMAP literal length")
-
-proc takeLiteral(data: string, offset: var int): string =
-  let markerEnd = data.find("}\r\n", offset)
-  if markerEnd < 0:
-    raise newException(IncompleteResponseError, "Incomplete FETCH literal marker")
-  let size = parseLiteralLength(data[offset + 1..<markerEnd])
-  let start = markerEnd + 3
-  if size > data.len - start:
-    raise newException(IncompleteResponseError, "Incomplete FETCH literal")
-  offset = start + size
-  result = data[start..<offset]
 
 proc takeAtom(data: string, offset: var int): string =
   let start = offset
@@ -388,7 +389,7 @@ func isFetchLine(line: string): bool =
 
 func allowsLiteral(line: string): bool =
   # Tagged replies and untagged status text can end in arbitrary braces.
-  for prefix in ["* LIST ", "* LSUB ", "* STATUS ", "* NAMESPACE ", "* ID "]:
+  for prefix in ["* STATUS ", "* NAMESPACE ", "* ID "]:
     if line.startsIgnoreCase(prefix): return true
 
 func isMessageString(line: string, quote: int): bool =
@@ -430,24 +431,27 @@ proc readResponseLine(stream: MailStream, budget: ResponseBudget): Future[string
     stream.close()
     raise newImapError("Empty IMAP response line")
 
-  # Preserve FETCH framing so opaque bytes cannot become attribute tokens.
-  let preserveFraming = line.isFetchLine
-  let canReadLiteral = preserveFraming or line.allowsLiteral
+  # Preserve mailbox literal syntax without charging names to FETCH data.
+  let fetch = line.isFetchLine
+  let mailboxList = line.startsIgnoreCase("* LIST ") or line.startsIgnoreCase("* LSUB ")
+  let canReadLiteral = fetch or mailboxList or line.allowsLiteral
   var prefix = ""
   while canReadLiteral and line.endsWith('}'):
     let braceStart = line.rfind('{')
     if braceStart <= 0 or line[braceStart - 1] notin {' ', '('}:
       break
     let litSize = stream.literalSize(line[braceStart + 1..^2])
-    if preserveFraming:
+    if fetch:
       stream.consume(budget.message, litSize)
+    else:
+      stream.consume(budget.metadata, litSize)
+    if fetch or mailboxList:
       prefix.add(line)
       prefix.add("\r\n")
     else:
-      stream.consume(budget.metadata, litSize)
       prefix.add(line[0..<braceStart])
     prefix.add(await stream.readBytes(litSize))
-    line = await stream.readImapLine(budget, preserveFraming)
+    line = await stream.readImapLine(budget, fetch)
   if prefix.len > 0:
     prefix.add(line)
     line = move(prefix)

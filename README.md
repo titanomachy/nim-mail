@@ -176,6 +176,7 @@ servers or simulated time.
 | [local_uid_sync](examples/local_uid_sync.nim) | Changed UIDVALIDITY and a missing message |
 | [local_idle](examples/local_idle.nim) | Stop IDLE early, drain queued updates and listen again on the same connection |
 | [local_fetch](examples/local_fetch.nim) | A byte-for-byte IMAP FETCH across split reads |
+| [local_mailboxes](examples/local_mailboxes.nim) | LIST and LSUB preserve literal quotes and spaces in mailbox names |
 | [local_store](examples/local_store.nim) | Update flags asynchronously by sequence number and UID, then read the returned flags |
 | [local_limits](examples/local_limits.nim) | IMAP literal limits, POP3 dot removal and SMTP multiline limits |
 | [session_limits](examples/session_limits.nim) | A fixed deadline across successive reads |

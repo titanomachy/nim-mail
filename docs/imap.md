@@ -94,8 +94,14 @@ never repeats LOGOUT. Await either call on an async client.
 | `subscribe(client, mailbox)` | - | Subscribe to a mailbox |
 | `unsubscribe(client, mailbox)` | - | Unsubscribe from a mailbox |
 
-LIST and LSUB decode escaped quotes and backslashes in quoted names and
-preserve a space delimiter. STATUS accepts quoted mailbox names containing
+LIST and LSUB return the mailbox name in `MailboxInfo.name`. Quoted names
+decode escaped quotes and backslashes. Literal names keep every declared
+byte, including leading and trailing spaces. For example, `{7}\r\n"Hello"`
+includes both quotes and `{4}\r\nBox ` ends in a space. A space delimiter
+stays a space and NIL becomes an empty string. See the
+[loopback example](../examples/local_mailboxes.nim).
+
+STATUS accepts quoted mailbox names containing
 parentheses. An incomplete STATUS list or invalid UIDNEXT raises `ImapError`.
 
 ### Message operations
