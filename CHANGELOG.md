@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Release candidate verification
+
+- Check all public async client overloads through aggregate and standalone
+  imports. Cover sequence arguments for STATUS and APPEND, default APPEND
+  flags and the SMTP upgrade identity. Verify returned flags in the STORE example.
+- Add parser, limits, SMTP and IDLE regressions to macOS and Windows CI.
+- Verify all 11 review fixes and independent TLS shutdown on Linux with
+  Nim 2.0.0 and 2.4.4. Check the API reference, OpenParser MIME round trips
+  and GreenMail delivery and post-IDLE reuse with Nim 2.4.4.
+
 ### IMAP IDLE deadlines
 
 - Raise `MailTimeoutError` when a scheduled read or write has less than

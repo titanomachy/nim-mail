@@ -28,18 +28,19 @@ or use one protocol module on its own.
 - [Examples](#examples)
 - [Development and documentation](#development-and-documentation)
 - [Protocol reference (RFCs)](#protocol-reference-rfcs)
-  - [POP3](#pop3)
-  - [IMAP](#imap)
-  - [SMTP](#smtp)
-  - [TLS and certificate verification](#tls-and-certificate-verification)
-  - [Authentication (SASL)](#authentication-sasl)
-  - [Message format and MIME](#message-format-and-mime)
+  - [POP3](docs/rfcs.md#pop3)
+  - [IMAP](docs/rfcs.md#imap)
+  - [SMTP](docs/rfcs.md#smtp)
+  - [TLS and certificate verification](docs/rfcs.md#tls-and-certificate-verification)
+  - [Authentication (SASL)](docs/rfcs.md#authentication-sasl)
+  - [Message format and MIME](docs/rfcs.md#message-format-and-mime)
 - [Attribution and license](#attribution-and-license)
 
 ## Platform support
 
-CI runs the full Nimble suite on Linux and local transport, protocol and TLS
-tests on Windows and macOS with Nim's C backend.
+The full suite passed locally on Linux x86-64 with Nim 2.0.0 and 2.4.4
+using the C backend. CI also targets Windows and macOS with stable Nim
+for parser, limits, transport, SMTP, IMAP IDLE and TLS tests.
 
 ## Requirements
 
@@ -207,7 +208,8 @@ nimble docs          # Open build/pages/index.html
 
 The import checks compile every public async client operation through both
 `nim_mail` and the individual protocol modules with Nimble lookup disabled.
-They open no connections.
+They open no connections. To see both forms of IMAP flag updates on a
+loopback server, run `nim c -r -d:ssl --outdir:build examples/local_store.nim`.
 
 The tests use the OpenSSL command-line tools to create temporary certificates.
 Both suites check that the loopback server accepts a TLS `close_notify` and

@@ -2,7 +2,7 @@
 
 ## Local testing
 
-Tested on Linux x86-64 with nim-mail 0.1.0, Nim 2.4.4 (C backend,
+Tested on Linux x86-64 with nim-mail 0.1.0, Nim 2.0.0 and 2.4.4 (C backend,
 ORC, threads on) and OpenSSL 3.5.10 in the client. Run from the repository root.
 The [GreenMail](#optional-greenmail-interoperability-test) and
 [MIME](#optional-mime-example) tests run separately.
@@ -16,6 +16,11 @@ nimble docs          # API reference in build/pages/index.html
 
 `nimble test` also builds and runs separate import checks for `nim_mail`,
 `nim_mail/imap`, `nim_mail/pop3` and `nim_mail/smtp` with `--noNimblePath`.
+Keep [the import fixture](../tests/test_imports.nim) in sync with every
+public async method and overload. Its exported procedure forces Nim to
+generate code for the calls without making network connections. Compare
+the signatures with the module indexes in `build/pages/nim_mail/*.idx`
+after running `nimble docs`.
 
 Both test tasks write binaries to `build/`. Loopback tests use the OpenSSL
 CLI to generate temporary certificates and need no mail account. They cover
@@ -134,7 +139,9 @@ Run these commands from the repository root with Bash, GCC and LCOV 2.x.
 The [workflow](../.github/workflows/ci.yml) runs `nimble check`, `nimble test`
 and the OpenSSL shutdown probe on Ubuntu 24.04 with Nim 2.0.0 and stable.
 Only stable builds the Pages artifact and runs the optional integrations.
-Deployment waits for both compiler jobs to pass.
+The macOS and Windows jobs use stable Nim for transport, both parsers,
+limits, local IMAP and POP3 sessions, SMTP, IDLE and TLS shutdown.
+Deployment waits for both Linux compiler jobs and both portability jobs.
 
 ```sh
 nimble check

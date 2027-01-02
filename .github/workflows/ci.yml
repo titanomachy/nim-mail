@@ -119,14 +119,12 @@ jobs:
           if (!(Test-Path "$bin\libssl-3-x64.dll")) { throw "Missing OpenSSL 3 DLLs" }
           $bin >> $env:GITHUB_PATH
           "SSL_VERSION=3-x64" >> $env:GITHUB_ENV
-      - name: Test local mail sessions
+      - name: Test IMAP and POP3 parsers, limits and protocol sessions
+        shell: bash
         run: |
-          nim c -d:ssl -d:sslVersion=${{ env.SSL_VERSION }} --outdir:build tests/test_local.nim
-          ./build/test_local
-      - name: Test TLS sessions and shutdown
-        run: |
-          nim c -d:ssl -d:sslVersion=${{ env.SSL_VERSION }} --outdir:build tests/test_tls.nim
-          ./build/test_tls
+          for suite in imap_parse pop3_parse limits local smtp idle tls; do
+            nim c -r -d:ssl -d:sslVersion="${{ env.SSL_VERSION }}" --outdir:build "tests/test_$suite.nim"
+          done
 
   deploy:
     needs: [test, portability]

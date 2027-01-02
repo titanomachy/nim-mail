@@ -5,11 +5,14 @@ import ../tests/local_server
 
 proc updateFlags(client: AsyncImapClient) {.async.} =
   await client.connect()
-  discard await client.select("INBOX")
+  let mailbox = await client.select("INBOX")
+  doAssert mailbox.exists == 1
   discard await client.store("1", "+FLAGS.SILENT", ["\\Seen"])
   let response = await client.uidStore("42", "+FLAGS", @["\\Flagged"])
-  for update in parseFetchResponse(response.untagged):
-    echo "UID ", update.uid, " flags ", update.flags
+  let updates = parseFetchResponse(response.untagged)
+  doAssert updates.len == 1 and updates[0].uid == 42
+  doAssert updates[0].flags == @["\\Seen", "\\Flagged"]
+  echo "UID ", updates[0].uid, " flags ", updates[0].flags
 
 withServer([reply("* PREAUTH ready\r\n"),
             expectCommand("A1 SELECT INBOX"),

@@ -3,7 +3,9 @@
 ## Each protocol provides blocking and async clients.
 ##
 ## * [IMAP](nim_mail/imap.html) — use `examineUids` and `uidSource` to
-##   retrieve the original message without changing its flags.
+##   retrieve the original message without changing its flags. To update
+##   flags in a writable mailbox, use `store` by sequence number or
+##   `uidStore` by UID. Both accept arrays and sequences on either client.
 ## * [POP3](nim_mail/pop3.html) — use `uidl` to identify messages across
 ##   sessions and `retr` to download by message number.
 ## * [SMTP](nim_mail/smtp.html) — check `beginEnvelope` for accepted
