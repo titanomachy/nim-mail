@@ -1,7 +1,7 @@
 import std/os
 
 # Package
-version       = "0.0.1"
+version       = "0.0.2"
 author        = "titanomachy"
 description   = "Synchronous and asynchronous IMAP, POP3 and SMTP clients for Nim"
 license       = "MIT"

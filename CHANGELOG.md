@@ -1,10 +1,11 @@
 # Changelog
 
-## Unreleased
+## [0.0.2](https://github.com/titanomachy/nim-mail/releases/tag/v0.0.2) – 2027-01-02
 
 - Both IMAP clients support [`examine("INBOX", requireSyncStatus = true)`](docs/imap.md#read-only-synchronization).
-  This raises `ImapError` on a missing EXISTS count or a missing or repeated
-  UIDVALIDITY. Existing calls keep their default behavior.
+  This raises `ImapError` unless the server reports at least one EXISTS count
+  and exactly one UIDVALIDITY. An explicit `0 EXISTS` is valid. If the server sends
+  several counts, the last one wins. Existing calls keep their default behavior.
 
 ## [0.0.1](https://github.com/titanomachy/nim-mail/releases/tag/v0.0.1) – 2027-01-02
 
