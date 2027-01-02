@@ -331,6 +331,28 @@ messageTests("Async POP3 messages", newAsyncPop3Client)
 
 template uidSyncTests(label, constructor: untyped) =
   suite label:
+    test "strict EXAMINE rejects missing counts and duplicate generations but accepts zero":
+      const validity = "* OK [UIDVALIDITY 73] stable\r\n"
+      withServer([reply("* OK ready\r\n"),
+                  expectCommand("A1 EXAMINE INBOX"),
+                  reply(validity & "A1 OK done\r\n"),
+                  expectCommand("A2 EXAMINE INBOX"),
+                  reply("* 1 EXISTS\r\n" & validity & validity & "A2 OK done\r\n"),
+                  expectCommand("A3 EXAMINE INBOX"),
+                  reply("* 0 EXISTS\r\n" & validity & "A3 OK done\r\n"),
+                  expectCommand("A4 LOGOUT"), reply("A4 OK bye\r\n")], port):
+        let client = constructor(Loopback, port)
+        defer: runClientCall(client.close())
+        runClientCall(client.connect())
+        expect ImapError:
+          discard runClientCall(client.examine("INBOX", requireSyncStatus = true))
+        expect ImapError:
+          discard runClientCall(client.examine("INBOX", requireSyncStatus = true))
+        let empty = runClientCall(client.examine("INBOX", requireSyncStatus = true))
+        check empty.name == "INBOX"
+        check empty.exists == 0
+        check empty.uidValidity == 73
+
     test "read-only snapshot reports UIDVALIDITY and all available UIDs":
       withServer([reply("* OK ready\r\n"),
                   expectCommand("A1 EXAMINE INBOX"),

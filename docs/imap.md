@@ -85,7 +85,7 @@ never repeats LOGOUT. Await either call on an async client.
 | Proc | Returns | Description |
 |---|---|---|
 | `select(client, mailbox)` | `MailboxStatus` | Open mailbox for read/write |
-| `examine(client, mailbox)` | `MailboxStatus` | Open mailbox read-only |
+| `examine(client, mailbox, requireSyncStatus = false)` | `MailboxStatus` | Open mailbox read-only |
 | `idle(client, durationMs, onUpdate)` | - | Listen for changes until the interval ends or the handler requests a stop |
 | `list(client, reference, pattern)` | `seq[MailboxInfo]` | List mailboxes matching pattern |
 | `lsub(client, reference, pattern)` | `seq[MailboxInfo]` | List subscribed mailboxes |
@@ -216,7 +216,18 @@ renewing IDLE at least every 29 minutes.
 
 ### Read-only synchronization
 
-After signing in, use `examineUids` to open a mailbox with `EXAMINE` and
+If you track a cursor and need a message count, use
+`client.examine("INBOX", requireSyncStatus = true)` after signing in.
+This checks the EXAMINE reply without an extra command. Both blocking and
+async clients raise `ImapError` if the server omits the EXISTS count or
+reports zero or multiple UIDVALIDITY values. Repeating the same UIDVALIDITY
+also fails. Keep the saved cursor on error and retry synchronization later.
+
+An explicit `0 EXISTS` means the mailbox is empty. If several numbered
+EXISTS updates arrive, the last count wins. The option defaults to
+`false` for compatibility.
+
+To enumerate all messages, use `examineUids` to open a mailbox with `EXAMINE` and
 list its UIDs with `UID SEARCH ALL`. Pass the printable ASCII mailbox name
 without quotes. UIDs can have gaps. Another reader changing `\Seen` does
 not affect which messages the search finds.

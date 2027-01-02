@@ -107,6 +107,25 @@ suite "parseMailboxList":
     check result.len == 0
 
 suite "parseSelectResponse":
+  test "sync requires explicit EXISTS and exactly one UIDVALIDITY":
+    let validity = "OK [UIDVALIDITY 73] stable"
+    for lines in [@[validity], @["1 EXISTS"], @["OK [UIDVALIDITY 73] 1 EXISTS"],
+                  @["1 EXISTS", validity, validity],
+                  @["1 EXISTS", validity, "ok [UidValidity 74] changed"]]:
+      expect ImapError:
+        discard parseSelectResponse(lines, requireSyncStatus = true)
+    let empty = parseSelectResponse(@["0 EXISTS", validity], requireSyncStatus = true)
+    check empty.exists == 0
+    check empty.uidValidity == 73
+    let updates = parseSelectResponse(@[validity, "1 EXISTS", "2 eXiStS"],
+                                      requireSyncStatus = true)
+    check updates.exists == 2
+
+  test "default parsing still accepts partial status and keeps the last UIDVALIDITY":
+    let status = parseSelectResponse(@["OK [UIDVALIDITY 73] old", "OK [UIDVALIDITY 74] new"])
+    check status.exists == 0
+    check status.uidValidity == 74
+
   test "only numbered updates set counts, regardless of OK response text":
     let status = parseSelectResponse(@[
       "12 eXiStS", "2 rEcEnT", "99 messages EXISTS", "3 NOTRECENT",

@@ -11,7 +11,7 @@ for IMAP, POP3 or SMTP. All three use only the Nim standard library.
 | --- | --- |
 | Read a message without marking it as read | [Local IMAP demo](#try-it-without-an-account) |
 | Watch for new mail | [IMAP IDLE](docs/imap.md#live-mailbox-updates) |
-| Resume a mailbox sync | [IMAP synchronization](docs/imap.md#read-only-synchronization) |
+| Validate mailbox counts and resume a sync | [IMAP synchronization](docs/imap.md#read-only-synchronization) |
 | Download messages and track what you've saved | [POP3 example](#download-email-with-pop3) |
 | Send mail and check acceptance for each recipient | [SMTP example](#send-email-with-smtp) |
 | Decode text or add an attachment | [MIME example](#working-with-mime-and-attachments) |

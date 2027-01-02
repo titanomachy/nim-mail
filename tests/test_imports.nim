@@ -38,6 +38,7 @@ proc compileAsyncApi() {.exportc.} =
     returns(void, imapClient.login("user", "password"))
     returns(MailboxStatus, imapClient.select("INBOX"))
     returns(MailboxStatus, imapClient.examine("INBOX"))
+    returns(MailboxStatus, imapClient.examine("INBOX", requireSyncStatus = true))
     returns(seq[MailboxInfo], imapClient.list())
     returns(seq[MailboxInfo], imapClient.lsub())
     returns(MailboxStatus, imapClient.status("INBOX", ["MESSAGES"]))

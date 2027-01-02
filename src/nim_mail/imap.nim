@@ -233,8 +233,10 @@ proc parseMailboxList*(lines: seq[string]): seq[MailboxInfo] =
     if line.startsIgnoreCase("LIST ") or line.startsIgnoreCase("LSUB "):
       result.add(parseMailboxListLine(line))
 
-proc parseSelectResponse*(lines: seq[string]): MailboxStatus =
+proc parseSelectResponse*(lines: seq[string], requireSyncStatus = false): MailboxStatus =
   ## Read numbered EXISTS and RECENT updates independently of OK response text.
+  ## For cursor-based sync, require an explicit EXISTS and exactly one UIDVALIDITY.
+  var hasExists = false
   for line in lines:
     let stripped = line.strip()
     let upper = stripped.toUpperAscii()
@@ -242,7 +244,9 @@ proc parseSelectResponse*(lines: seq[string]): MailboxStatus =
       let fields = upper.split(' ', 1)
       if fields.len == 2 and fields[0].allCharsInSet(Digits):
         case fields[1]
-        of "EXISTS": result.exists = parseCount(fields[0])
+        of "EXISTS":
+          result.exists = parseCount(fields[0])
+          hasExists = true
         of "RECENT": result.recent = parseCount(fields[0])
         else: discard
     elif upper.startsWith("FLAGS "):
@@ -259,6 +263,8 @@ proc parseSelectResponse*(lines: seq[string]): MailboxStatus =
         raise newImapError("Malformed UIDNEXT")
       result.uidNext = parseIdentifier(s[0..<bracket])
     elif upper.startsWith("OK [UIDVALIDITY "):
+      if requireSyncStatus and result.uidValidity != 0:
+        raise newImapError("Duplicate UIDVALIDITY")
       let s = stripped[16..^1]
       let bracket = s.find(']')
       if bracket < 0:
@@ -270,6 +276,8 @@ proc parseSelectResponse*(lines: seq[string]): MailboxStatus =
       if bracket > 0:
         try: result.unseen = parseInt(s[0..bracket - 1])
         except ValueError: discard
+  if requireSyncStatus and (not hasExists or result.uidValidity == 0):
+    raise newImapError("Missing EXISTS or UIDVALIDITY")
 
 proc takeAtom(data: string, offset: var int): string =
   let start = offset
@@ -686,9 +694,12 @@ proc select*(client: ImapClient | AsyncImapClient,
   result.name = mailbox
 
 proc examine*(client: ImapClient | AsyncImapClient,
-              mailbox: string): Future[MailboxStatus] {.multisync.} =
+              mailbox: string, requireSyncStatus = false): Future[MailboxStatus] {.multisync.} =
+  ## Open a mailbox read-only. With requireSyncStatus, raise ImapError unless
+  ## the server reports at least one EXISTS count and exactly one UIDVALIDITY.
+  ## An explicit zero count is valid. The latest count wins.
   let resp = await client.sendCommandChecked("EXAMINE " & mailbox)
-  result = parseSelectResponse(resp.untagged)
+  result = parseSelectResponse(resp.untagged, requireSyncStatus)
   result.name = mailbox
 
 proc list*(client: ImapClient | AsyncImapClient,
