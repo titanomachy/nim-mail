@@ -766,12 +766,19 @@ proc search*(client: ImapClient | AsyncImapClient,
       return parseSearchResponse(line)
   result = @[]
 
-proc store*(client: ImapClient | AsyncImapClient,
-            sequence: string, action: string,
-            flags: openArray[string]): Future[ImapResponse] {.multisync.} =
-  let flagStr = "(" & flags.join(" ") & ")"
-  result = await client.sendCommandChecked(
-    "STORE " & sequence & " " & action & " " & flagStr)
+proc storeCommand(command, sequence, action: string, flags: openArray[string]): string =
+  # Materialize the borrowed flags before sendCommandChecked can suspend.
+  command & " " & sequence & " " & action & " (" & flags.join(" ") & ")"
+
+proc store*(client: ImapClient, sequence, action: string,
+            flags: openArray[string]): ImapResponse =
+  ## Update flags by sequence number. Tagged NO or BAD raises ImapError.
+  client.sendCommandChecked(storeCommand("STORE", sequence, action, flags))
+
+proc store*(client: AsyncImapClient, sequence, action: string,
+            flags: openArray[string]): Future[ImapResponse] =
+  ## Update flags by sequence number. Tagged NO or BAD raises ImapError.
+  client.sendCommandChecked(storeCommand("STORE", sequence, action, flags))
 
 proc copy*(client: ImapClient | AsyncImapClient,
            sequence: string, mailbox: string) {.multisync.} =
@@ -887,12 +894,15 @@ proc uidSource*(client: ImapClient | AsyncImapClient, uid: int):
       raise newImapError("Expected one complete IMAP message source")
     result = some(message.body)
 
-proc uidStore*(client: ImapClient | AsyncImapClient,
-               sequence: string, action: string,
-               flags: openArray[string]): Future[ImapResponse] {.multisync.} =
-  let flagStr = "(" & flags.join(" ") & ")"
-  result = await client.sendCommandChecked(
-    "UID STORE " & sequence & " " & action & " " & flagStr)
+proc uidStore*(client: ImapClient, sequence, action: string,
+               flags: openArray[string]): ImapResponse =
+  ## Update flags by UID. Tagged NO or BAD raises ImapError.
+  client.sendCommandChecked(storeCommand("UID STORE", sequence, action, flags))
+
+proc uidStore*(client: AsyncImapClient, sequence, action: string,
+               flags: openArray[string]): Future[ImapResponse] =
+  ## Update flags by UID. Tagged NO or BAD raises ImapError.
+  client.sendCommandChecked(storeCommand("UID STORE", sequence, action, flags))
 
 proc uidCopy*(client: ImapClient | AsyncImapClient,
               sequence: string, mailbox: string) {.multisync.} =

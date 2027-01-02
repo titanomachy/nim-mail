@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Async IMAP flag updates and public API checks
+
+- Fix compilation of async `store` and `uidStore` with flag arrays and
+  sequences. Both clients retain the same arguments and reply types.
+- Test exact commands, returned flags, tagged refusals and invalid headers
+  on both clients. Add an async example in `examples/local_store.nim`.
+- Compile every public async client operation through the aggregate and
+  standalone imports during `nimble test`. Qualify the POSIX socket type
+  so Nim can generate the API reference.
+
 ### Test stability, CI matrix and pre-release QA verification
 
 - Limit short loopback deadlines to deliberate stalls and check for client

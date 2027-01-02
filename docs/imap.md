@@ -318,7 +318,17 @@ let largeMails = client.search("LARGER 1000000")
 
 ### STORE actions
 
-The same actions work with `store` and `uidStore`.
+Select a writable mailbox first. Use `store` for message sequence numbers
+and `uidStore` for UIDs. Both accept an array or sequence of flag strings.
+Blocking calls return `ImapResponse`. Await the async result to get the same
+response. Tagged NO and BAD replies raise `ImapError`.
+
+The [async loopback example](../examples/local_store.nim) shows how to read
+updated flags with `parseFetchResponse(response.untagged)`.
+
+```sh
+nim c -r -d:ssl --outdir:build examples/local_store.nim
+```
 
 | Action | Description |
 |---|---|

@@ -172,6 +172,7 @@ servers or simulated time.
 | [local_uid_sync](examples/local_uid_sync.nim) | Changed UIDVALIDITY and a missing message |
 | [local_idle](examples/local_idle.nim) | Stop IDLE early, drain queued updates and listen again on the same connection |
 | [local_fetch](examples/local_fetch.nim) | A byte-for-byte IMAP FETCH across split reads |
+| [local_store](examples/local_store.nim) | Update flags asynchronously by sequence number and UID, then read the returned flags |
 | [local_limits](examples/local_limits.nim) | IMAP literal limits, POP3 dot removal and SMTP multiline limits |
 | [session_limits](examples/session_limits.nim) | A fixed deadline across successive reads |
 | [local_smtp](examples/local_smtp.nim) | Greeting, EHLO capabilities and QUIT |
@@ -190,6 +191,10 @@ nimble test          # Imports, parsers, limits, loopback servers and TLS varian
 nimble integration   # Loopback and TLS tests only
 nimble docs          # Open build/pages/index.html
 ```
+
+The import checks compile every public async client operation through both
+`nim_mail` and the individual protocol modules with Nimble lookup disabled.
+They open no connections.
 
 The tests use the OpenSSL command-line tools to create temporary certificates.
 Both suites check that the loopback server accepts a TLS `close_notify` and

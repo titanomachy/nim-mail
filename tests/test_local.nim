@@ -552,6 +552,38 @@ responseBounds(newAsyncImapClient, newAsyncPop3Client, newAsyncSmtpClient)
 
 template mailboxTests(constructor: untyped) =
   suite astToStr(constructor) & " mailbox commands":
+    test "STORE and UID STORE preserve tags and return flag updates":
+      withServer([reply("* PREAUTH ready\r\n"),
+                  expectCommand("A1 STORE 1:2 +FLAGS (\\Seen \\Flagged)"),
+                  reply("* 1 FETCH (FLAGS (\\Seen \\Flagged))\r\nA1 OK updated\r\n"),
+                  expectCommand("A2 UID STORE 42 -FLAGS (\\Seen)"),
+                  reply("* 1 FETCH (UID 42 FLAGS ())\r\nA2 OK cleared\r\n"),
+                  expectCommand("A3 STORE 1 FLAGS ()"), reply("A3 NO denied\r\n"),
+                  expectCommand("A4 UID STORE 42 FLAGS ()"), reply("A4 BAD invalid\r\n"),
+                  expectCommand("A5 LOGOUT"), reply("A5 OK bye\r\n")], port):
+        let client = constructor(Loopback, port)
+        defer: runClientCall(client.close())
+        runClientCall(client.connect())
+        for control in ["\r", "\n", "\0"]:
+          expect ValueError: discard runClientCall(client.store("1" & control, "FLAGS", []))
+          expect ValueError: discard runClientCall(client.uidStore("42", "FLAGS" & control, []))
+          expect ValueError: discard runClientCall(client.store("1", "FLAGS", [control]))
+          expect ValueError: discard runClientCall(client.uidStore("42", "FLAGS", @[control]))
+        let added: ImapResponse = runClientCall(client.store("1:2", "+FLAGS", ["\\Seen", "\\Flagged"]))
+        check added.kind == irkOk
+        check added.tag == "A1"
+        check added.text == "updated"
+        check parseFetchResponse(added.untagged)[0].flags == @["\\Seen", "\\Flagged"]
+        let removed: ImapResponse = runClientCall(client.uidStore("42", "-FLAGS", @["\\Seen"]))
+        check removed.kind == irkOk
+        check removed.tag == "A2"
+        check removed.text == "cleared"
+        let update = parseFetchResponse(removed.untagged)[0]
+        check update.uid == 42
+        check update.flags.len == 0
+        expect ImapError: discard runClientCall(client.store("1", "FLAGS", []))
+        expect ImapError: discard runClientCall(client.uidStore("42", "FLAGS", []))
+
     test "BYE closes the connection during greeting":
       withServer([reply("* bye unavailable\r\n"), expectDisconnect()], port):
         let client = constructor(Loopback, port)

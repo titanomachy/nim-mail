@@ -103,7 +103,7 @@ when defined(ssl) and not defined(nimDisableCertificateValidation):
         if getMonoTime() >= deadline:
           pending.fail(newException(MailTimeoutError, "TLS shutdown wait expired"))
           return
-        let count = send(SocketHandle(fd), unsafeAddr data[offset],
+        let count = send(posix.SocketHandle(fd), unsafeAddr data[offset],
                          data.len - offset, MSG_NOSIGNAL)
         if count < 0:
           let error = osLastError()

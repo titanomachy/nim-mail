@@ -31,7 +31,8 @@ proc runIntegration() =
 task integration, "Run local IMAP, POP3 and SMTP integration tests":
   runIntegration()
 
-task test, "Run parser, limits and local integration tests":
+task test, "Check public async APIs and run parser, limits and local integration tests":
+  # Compile each entry point to catch errors deferred until code generation.
   runSuite("imports", "--noNimblePath")
   for entry in ["imapOnly", "pop3Only", "smtpOnly"]:
     runSuite("imports", "--noNimblePath -d:" & entry, "_" & entry)
