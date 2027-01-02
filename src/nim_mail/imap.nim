@@ -653,7 +653,8 @@ proc idle*(client: ImapClient | AsyncImapClient, durationMs: int,
   ## Return false to send DONE early. Queued updates still reach the handler
   ## until the tagged reply. Wait for idle to finish before issuing commands.
   ## Allow readTimeoutMs and the remaining session budget to cover durationMs
-  ## plus completion. Failed writes, handler exceptions, timeout and close
+  ## plus completion. Each repeat call shares the remaining session budget.
+  ## Failed writes, handler exceptions, timeout and close
   ## abort the connection. Await an outstanding async idle even after close.
   if durationMs < 1 or durationMs > high(int32) or onUpdate == nil:
     raise newException(ValueError, "IMAP IDLE requires a valid duration and handler")

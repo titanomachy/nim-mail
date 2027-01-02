@@ -487,14 +487,15 @@ when defined(ssl) and not defined(nimDisableCertificateValidation):
                 run client.close()
 
       test "timeout after BYE allows a fresh connection":
-        let client = constructor(Loopback, useSsl = true, caFile = ca,
-                                 limits = MailLimits(readTimeoutMs: 200))
-        withServer(logoutScript(false) & @[reply(bye), pauseMs(350), expectAbort()], port):
+        let client = constructor(Loopback, useSsl = true, caFile = ca)
+        client.limits.readTimeoutMs = 750
+        withServer(logoutScript(false) & @[reply(bye), expectAbort()], port):
           client.port = port
           run client.connect()
           expect MailTimeoutError:
             run client.logout()
           run client.close()
+        client.limits = MailLimits()
         withServer([startTls(directory / "valid.pem", directory / "server.key"),
                     reply("* OK ready\r\n"), expectCommand("A2 LOGOUT"),
                     reply(bye & "A2 OK done\r\n"), expectTlsShutdown()], port):
@@ -558,8 +559,7 @@ when defined(ssl) and not defined(nimDisableCertificateValidation):
             run client.noop()
 
       test "failed QUIT after DELE is never retried and permits reconnect":
-        let client = constructor(Loopback, useSsl = true, caFile = ca,
-                                 limits = MailLimits(readTimeoutMs: 200))
+        let client = constructor(Loopback, useSsl = true, caFile = ca)
         let deleting = implicit & @[expectCommand("DELE 1"), reply("+OK\r\n"),
                                     expectCommand("QUIT")]
         withServer(deleting & @[reply("+OK part"), dropWithoutAlert()], port):
@@ -569,7 +569,8 @@ when defined(ssl) and not defined(nimDisableCertificateValidation):
           expect IncompleteResponseError:
             run client.quit()
           run client.close()
-        withServer(deleting & @[pauseMs(350)], port):
+        client.limits.readTimeoutMs = 750
+        withServer(deleting & @[expectAbort()], port):
           client.port = port
           run client.connect()
           run client.dele(1)
@@ -578,6 +579,7 @@ when defined(ssl) and not defined(nimDisableCertificateValidation):
           expect IncompleteResponseError:
             run client.noop()
           run client.close()
+        client.limits = MailLimits()
         withServer(implicit & @[expectCommand("QUIT"), reply("+OK bye\r\n"),
                                dropWithoutAlert()], port):
           client.port = port
@@ -620,20 +622,21 @@ when defined(ssl) and not defined(nimDisableCertificateValidation):
               discard run(client.ehlo("local"))
 
       test "partial and missing replies allow reconnect and immediate peer close":
-        let client = constructor(Loopback, useSsl = true, caFile = ca,
-                                 limits = MailLimits(readTimeoutMs: 200))
+        let client = constructor(Loopback, useSsl = true, caFile = ca)
         withServer(implicit & @[reply("221-first\r\n221 part"), dropWithoutAlert()], port):
           client.port = port
           discard run(client.connect())
           expect IncompleteResponseError:
             discard run(client.quit())
-        withServer(implicit & @[pauseMs(350)], port):
+        client.limits.readTimeoutMs = 750
+        withServer(implicit & @[expectAbort()], port):
           client.port = port
           discard run(client.connect())
           expect MailTimeoutError:
             discard run(client.quit())
           expect IncompleteResponseError:
             discard run(client.ehlo("local"))
+        client.limits = MailLimits()
         withServer(implicit & @[reply("221 bye\r\n"), dropWithoutAlert()], port):
           client.port = port
           discard run(client.connect())
@@ -658,7 +661,7 @@ when defined(ssl) and not defined(nimDisableCertificateValidation):
     suite "TLS lifetime " & astToStr(constructor):
       test "repeated normal shutdown, abort and reconnect leave the dispatcher idle":
         let client = constructor(Loopback, useSsl = true, caFile = directory / "trusted.pem",
-          limits = MailLimits(connectTimeoutMs: 500, readTimeoutMs: 500))
+          limits = MailLimits(connectTimeoutMs: 1000, readTimeoutMs: 1000))
         let opening = @[serverTls(), reply("+OK ready\r\n"), expectCommand("QUIT")]
         for cycle in 1..3:
           withServer(opening & @[reply("+OK bye\r\n"), expectTlsShutdown()], port):
@@ -677,7 +680,7 @@ when defined(ssl) and not defined(nimDisableCertificateValidation):
 
       test "oversized and truncated messages abort without QUIT":
         let client = constructor(Loopback, useSsl = true, caFile = directory / "trusted.pem",
-          limits = MailLimits(connectTimeoutMs: 500, readTimeoutMs: 500, maxMessageBytes: 4))
+          limits = MailLimits(connectTimeoutMs: 1000, readTimeoutMs: 1000, maxMessageBytes: 4))
         let opening = @[serverTls(), reply("+OK ready\r\n"), expectCommand("RETR 1")]
         let baseline = activeDescriptors()
         withServer(opening & @[reply("+OK " & echoed & body & "\r\n"), expectAbort()], port):

@@ -169,7 +169,7 @@ servers or simulated time.
 | --- | --- |
 | [local_greetings](examples/local_greetings.nim) | IMAP APPEND and STATUS after greeting, plus async POP3 STAT and UIDL |
 | [local_uid_sync](examples/local_uid_sync.nim) | Changed UIDVALIDITY and a missing message |
-| [local_idle](examples/local_idle.nim) | Stop IMAP IDLE early and receive a queued update after `DONE` |
+| [local_idle](examples/local_idle.nim) | Stop IDLE early, drain queued updates and listen again on the same connection |
 | [local_fetch](examples/local_fetch.nim) | A byte-for-byte IMAP FETCH across split reads |
 | [local_limits](examples/local_limits.nim) | IMAP literal limits, POP3 dot removal and SMTP multiline limits |
 | [session_limits](examples/session_limits.nim) | A fixed deadline across successive reads |
@@ -231,9 +231,10 @@ both APIs, and implicit and upgraded TLS. Expect one alert per session across
 160 IMAP, 32 POP3 and 16 SMTP sessions. Four deliberate TCP disconnects
 must fail the server check.
 
-[GitHub Actions](.github/workflows/ci.yml) runs the core suite with coverage
-and runs the [independent shutdown probe](docs/development.md#tls-shutdown),
-MIME round trips and GreenMail interoperability checks separately.
+[GitHub Actions](.github/workflows/ci.yml) runs the core suite and the
+[independent shutdown probe](docs/development.md#tls-shutdown) on Nim 2.0.0
+and stable. The stable job also measures coverage, builds the API reference
+and checks MIME round trips and GreenMail interoperability.
 See [development and testing](docs/development.md) to reproduce these checks
 and generate the coverage badge locally.
 

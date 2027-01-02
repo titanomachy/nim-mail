@@ -257,7 +257,9 @@ proc scheduleWrite*(stream: MailStream, data: string, delayMs: int) =
   stream.writeAt = getMonoTime() + initDuration(milliseconds = delayMs)
   stream.scheduled = data
 
-proc cancelScheduledWrite*(stream: MailStream) = stream.scheduled.setLen(0)
+proc cancelScheduledWrite*(stream: MailStream) =
+  # Nim 2.0 skips assignment of the same literal if setLen(0) kept its pointer.
+  stream.scheduled = ""
 
 proc writePending*(stream: MailStream): bool = stream.scheduled.len > 0
 

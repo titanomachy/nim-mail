@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Test stability, CI matrix and pre-release QA verification
+
+- Limit short loopback deadlines to deliberate stalls and check for client
+  disconnects when the server withholds a final reply.
+- Test Nim 2.0.0 and stable in CI. Keep coverage and Pages on stable.
+- Fix repeated IMAP IDLE on Nim 2.0 and demonstrate a second interval on
+  the same connection in `examples/local_idle.nim`.
+
 ### POP3 parser hardening and argument validation
 
 - Preserve unknown status prefixes and accept repeated whitespace in STAT,

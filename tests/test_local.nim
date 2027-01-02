@@ -184,7 +184,7 @@ template literalTests(label, constructor: untyped) =
     test "reject a length before waiting for data":
       for size in [$(MiB + 1), "", "-1", "+1", "1_0", "abc", repeat('9', 30)]:
         withServer(literalScript(size) & @[expectDisconnect()], port):
-          let client = constructor(Loopback, port, limits = MailLimits(readTimeoutMs: 200))
+          let client = constructor(Loopback, port)
           defer: runClientCall(client.close())
           runClientCall(client.connect())
           if size == $(MiB + 1):
@@ -262,7 +262,7 @@ template messageTests(label, constructor: untyped) =
     test "reject a cumulative excess of one byte":
       let data = "a\r\n" & repeat('x', MiB - 2) & "\r\n"
       withServer(messageScript(data) & @[expectDisconnect()], port):
-        let client = constructor(Loopback, port, limits = MailLimits(readTimeoutMs: 500))
+        let client = constructor(Loopback, port)
         defer: runClientCall(client.close())
         runClientCall(client.connect())
         expect MessageTooLargeError:
@@ -272,7 +272,7 @@ template messageTests(label, constructor: untyped) =
       withServer([reply("+OK ready\r\n"), expectCommand("TOP 1 0"),
                   reply("+OK headers\r\nlong header"), expectDisconnect()], port):
         let client = constructor(Loopback, port,
-          limits = MailLimits(maxMessageBytes: 4, readTimeoutMs: 200))
+          limits = MailLimits(maxMessageBytes: 4))
         defer: runClientCall(client.close())
         runClientCall(client.connect())
         expect MessageTooLargeError:

@@ -97,11 +97,13 @@ template smtpTests(label, constructor: untyped) =
         case ending
         of "accepted": script.add([reply("250 queued\r\n"), expectCommand("QUIT"), reply("221 bye\r\n")])
         of "drop": script.add(dropConnection())
-        of "timeout": script.add([pauseMs(300), expectDisconnect()])
+        of "timeout": script.add(expectDisconnect())
         of "malformed": script.add([reply("bad secret\r\n"), expectDisconnect()])
         else: script.add([reply("451 secret\r\n"), expectCommand("QUIT"), reply("221 bye\r\n")])
         withServer(script, port):
-          let client = constructor(Loopback, port, limits = MailLimits(readTimeoutMs: 150, sessionTimeoutMs: 8_000))
+          var limits = MailLimits(sessionTimeoutMs: 8_000)
+          if ending == "timeout": limits.readTimeoutMs = 750
+          let client = constructor(Loopback, port, limits = limits)
           defer: client.close()
           discard run(client.connect())
           discard run(client.ehlo("local"))

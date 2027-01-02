@@ -126,8 +126,10 @@ APIs. The transport modules and `nimble test` require no OpenParser checkout.
 ## Coverage and GitHub Pages
 
 Run these commands from the repository root with Bash, GCC and LCOV 2.x.
-The [workflow](../.github/workflows/ci.yml) uses stable Nim on Ubuntu 24.04
-with `lcov` and `libjson-xs-perl` for faster processing of GCC counters.
+The [workflow](../.github/workflows/ci.yml) runs `nimble check`, `nimble test`
+and the OpenSSL shutdown probe on Ubuntu 24.04 with Nim 2.0.0 and stable.
+Only stable builds the Pages artifact and runs the optional integrations.
+Deployment waits for both compiler jobs to pass.
 
 ```sh
 nimble check
