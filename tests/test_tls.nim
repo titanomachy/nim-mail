@@ -82,7 +82,7 @@ when defined(ssl) and not defined(nimDisableCertificateValidation):
                 expect ImapError:
                   waitFor client.login("test-user", "test-secret")
               else:
-                expect IncompleteResponseError:
+                expect Pop3Error:
                   waitFor client.login("test-user", "test-secret")
               expect MailTimeoutError:
                 waitFor pending
@@ -537,6 +537,22 @@ when defined(ssl) and not defined(nimDisableCertificateValidation):
               else: run client.close()
               run client.close()
 
+      test "login owns the connection until PASS completes":
+        withServer(implicit & @[expectCommand("USER alice"), reply("+OK\r\n"),
+            expectCommand("PASS secret"), expectSilence(150), reply("+OK\r\n"),
+            expectCommand("QUIT"), reply("+OK\r\n"), expectTlsShutdown()], port):
+          let client = constructor(Loopback, port, useSsl = true, caFile = ca)
+          run client.connect()
+          var rejected = false
+          sleepAsync(60).addCallback(proc() {.gcsafe.} =
+            try:
+              run client.noop()
+            except Pop3Error:
+              rejected = true)
+          run client.login("alice", "secret")
+          check rejected
+          run client.quit()
+
       test "cleanup while QUIT is pending sends no second command":
         withServer(implicit & @[expectCommand("QUIT"), expectSilence(60),
                                 reply("+OK bye\r\n"), expectTlsShutdown()], port):
@@ -544,6 +560,8 @@ when defined(ssl) and not defined(nimDisableCertificateValidation):
           run client.connect()
           when client is AsyncPop3Client:
             let pending = client.quit()
+            expect Pop3Error:
+              waitFor client.connect()
             waitFor client.close()
             waitFor pending
           else:

@@ -20,6 +20,9 @@ withServer([reply("* OK [CAPABILITY IMAP4rev1] ready\r\n"),
 withServer([reply("+O"), pauseMs(5), reply("K ready\r\n"),
             expectCommand("STAT"), reply("+OK  1   42\r\n"),
             expectCommand("UIDL 1"), reply("+OK 1   sample-id\r\n"),
+            expectCommand("RETR 1"), reply("+OK\r\nsample\r\n"),
+            pauseMs(5), reply(".\r\n"),
+            expectCommand("STAT"), reply("+OK 1 42\r\n"),
             expectCommand("QUIT"), reply("+OK bye\r\n")], port):
   let client = newAsyncPop3Client(Loopback, port)
   defer: waitFor client.close()
@@ -29,3 +32,7 @@ withServer([reply("+O"), pauseMs(5), reply("K ready\r\n"),
   if mailbox.count > 0:
     let first = waitFor client.uidl(1)
     echo "First POP3 message ID: ", first.uid
+    # Wait for the final dot before starting STAT on this connection.
+    let message = waitFor client.retr(first.id)
+    echo "Downloaded bytes: ", message.len
+    echo "Mailbox count after download: ", (waitFor client.stat()).count

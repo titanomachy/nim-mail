@@ -135,6 +135,8 @@ For [IMAP synchronization](docs/imap.md#read-only-synchronization), store
 UIDVALIDITY with the UIDs for each account and mailbox. For
 [POP3 downloads](docs/pop3.md#download-messages-once), keep the identifiers
 from `uidl()` across sessions and pass the current message number to `retr()`.
+Wait for each [POP3 operation](docs/pop3.md#one-operation-per-client) to
+finish before starting another on the same client. Overlap raises `Pop3Error`.
 
 Both clients return message bytes. The [MIME example](docs/development.md#optional-mime-example)
 shows how to decode text and compose a multipart message with an attachment.
@@ -168,7 +170,7 @@ servers or simulated time.
 
 | Example | What it demonstrates |
 | --- | --- |
-| [local_greetings](examples/local_greetings.nim) | IMAP APPEND and STATUS after greeting, plus async POP3 STAT and UIDL |
+| [local_greetings](examples/local_greetings.nim) | IMAP APPEND and STATUS after greeting, plus async POP3 RETR followed by STAT |
 | [local_uid_sync](examples/local_uid_sync.nim) | Changed UIDVALIDITY and a missing message |
 | [local_idle](examples/local_idle.nim) | Stop IDLE early, drain queued updates and listen again on the same connection |
 | [local_fetch](examples/local_fetch.nim) | A byte-for-byte IMAP FETCH across split reads |
@@ -209,9 +211,10 @@ suppresses logout errors. Calling it after `logout()` is safe.
 POP3 and SMTP send `close_notify` after a complete QUIT reply on verified
 TLS. Their cleanup behavior differs.
 
-- **POP3** `close()` attempts QUIT once and suppresses errors. QUIT can
-  commit pending deletions. Explicit `quit()` reports interrupted replies
-  and timeouts but returns normally on a complete `-ERR`.
+- **POP3** When idle, `close()` attempts QUIT once and suppresses errors.
+  It leaves a pending QUIT alone and aborts other active work without QUIT.
+  QUIT can commit pending deletions. Explicit `quit()` reports interrupted
+  replies and timeouts but returns normally on a complete `-ERR`.
 - **SMTP** `quit()` returns the full reply, including refusals. A 421 closes
   the connection immediately. Use `defer: client.close()` for synchronous
   local cleanup with either API. It never sends QUIT. If DATA was accepted,

@@ -120,7 +120,7 @@ nim c -r --outdir:build examples/session_limits.nim
 | Protocol | Explicit sign-off | Cleanup on an async client |
 | --- | --- | --- |
 | [IMAP](imap.md) | `await client.logout()` waits for the matching tagged reply | `defer: await client.close()` attempts LOGOUT if connected |
-| [POP3](pop3.md) | `await client.quit()` can commit pending deletions | `defer: await client.close()` also attempts QUIT if connected |
+| [POP3](pop3.md) | `await client.quit()` can commit pending deletions | `defer: await client.close()` attempts QUIT on an idle connection |
 | [SMTP](smtp.md) | `let reply = await client.quit()` returns the full reply | `defer: client.close()` releases the socket locally without QUIT |
 
 Omit `await` for blocking clients. IMAP and POP3 cleanup suppress sign-off

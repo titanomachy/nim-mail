@@ -1,6 +1,7 @@
 ## Use `stat` for mailbox totals and `uidl` for identifiers that survive
 ## reconnects. Pass the current message number to `retr` or `top`.
-## Calling `close` attempts QUIT, which can commit pending deletions.
+## Overlapping operations raise Pop3Error. Idle close attempts QUIT, which
+## can commit deletions. During another command, close aborts the connection.
 ## See the [POP3 guide](https://github.com/titanomachy/nim-mail/blob/master/docs/pop3.md).
 
 import std/[net, asyncnet, asyncdispatch, strutils]
@@ -10,6 +11,7 @@ export types
 type
   Pop3ClientBase*[SocketType] = ref object
     stream: MailStream
+    busy: bool
     host*: string
     port*: Port
     useSsl*, startTls*: bool
@@ -132,6 +134,13 @@ template runIo(client: Pop3Client | AsyncPop3Client, operation: untyped): untype
   else:
     await operation
 
+template beginOperation(client: untyped) =
+  # Blocking waitFor can also dispatch callbacks that use this client.
+  if client.busy:
+    raise newPop3Error("POP3 operation already in progress")
+  client.busy = true
+  defer: client.busy = false
+
 proc sendCommand(client: Pop3Client | AsyncPop3Client,
                  command: string,
                  budget = client.stream.responseBudget()): Future[Pop3Response] {.multisync.} =
@@ -160,6 +169,7 @@ proc sendCommandMulti(client: Pop3Client | AsyncPop3Client,
 
 proc connect*(client: Pop3Client | AsyncPop3Client) {.multisync.} =
   ## Start a fresh session deadline before connecting and reading the greeting.
+  beginOperation(client)
   client.stream.close()
   validateTlsMode(client.useSsl, client.startTls)
   client.stream = newMailStream(client.limits)
@@ -206,6 +216,7 @@ proc authenticate(client: Pop3Client | AsyncPop3Client, command: string) {.multi
 proc user*(client: Pop3Client | AsyncPop3Client,
            username: string) {.multisync.} =
   ## Send a single printable ASCII username over verified TLS.
+  beginOperation(client)
   client.stream.requireTls()
   validateUsername(username)
   await client.authenticate("USER " & username)
@@ -213,6 +224,7 @@ proc user*(client: Pop3Client | AsyncPop3Client,
 proc pass*(client: Pop3Client | AsyncPop3Client,
            password: string) {.multisync.} =
   ## PASS preserves spaces and punctuation over verified TLS.
+  beginOperation(client)
   client.stream.requireTls()
   validatePassword(password)
   await client.authenticate("PASS " & password)
@@ -220,14 +232,17 @@ proc pass*(client: Pop3Client | AsyncPop3Client,
 proc login*(client: Pop3Client | AsyncPop3Client,
             username, password: string) {.multisync.} =
   ## Validate both arguments before sending USER over verified TLS.
+  beginOperation(client)
   client.stream.requireTls()
   validatePassword(password)
-  await client.user(username)
-  await client.pass(password)
+  validateUsername(username)
+  await client.authenticate("USER " & username)
+  await client.authenticate("PASS " & password)
 
 proc apop*(client: Pop3Client | AsyncPop3Client,
            username, digest: string) {.multisync.} =
   ## Send the caller's 32-digit hexadecimal digest over verified TLS.
+  beginOperation(client)
   client.stream.requireTls()
   validateUsername(username)
   if digest.len != 32 or not digest.allCharsInSet(HexDigits):
@@ -243,16 +258,19 @@ func validateMessageNumber(msgNum: int) =
     raise newException(ValueError, "POP3 message numbers start at 1")
 
 proc stat*(client: Pop3Client | AsyncPop3Client): Future[MessageStat] {.multisync.} =
+  beginOperation(client)
   let resp = await client.sendCommandChecked("STAT")
   result = parseStat(resp.message)
 
 proc list*(client: Pop3Client | AsyncPop3Client): Future[seq[MessageInfo]] {.multisync.} =
+  beginOperation(client)
   let lines = await client.sendCommandMulti("LIST")
   result = parseList(lines)
 
 proc list*(client: Pop3Client | AsyncPop3Client,
            msgNum: int): Future[MessageInfo] {.multisync.} =
   ## A message number below 1 raises ValueError before transmission.
+  beginOperation(client)
   validateMessageNumber(msgNum)
   let resp = await client.sendCommandChecked("LIST " & $msgNum)
   result = parseMessageInfo(resp.message)
@@ -279,6 +297,7 @@ proc retr*(client: Pop3Client | AsyncPop3Client,
            msgNum: int): Future[string] {.multisync.} =
   ## Enforce maxMessageBytes on unstuffed content including internal CRLF.
   ## A message number below 1 raises ValueError before transmission.
+  beginOperation(client)
   validateMessageNumber(msgNum)
   discard await client.sendCommandChecked("RETR " & $msgNum)
   result = runIo(client, client.stream.readMessage())
@@ -286,13 +305,16 @@ proc retr*(client: Pop3Client | AsyncPop3Client,
 proc dele*(client: Pop3Client | AsyncPop3Client,
            msgNum: int) {.multisync.} =
   ## A message number below 1 raises ValueError before transmission.
+  beginOperation(client)
   validateMessageNumber(msgNum)
   discard await client.sendCommandChecked("DELE " & $msgNum)
 
 proc noop*(client: Pop3Client | AsyncPop3Client) {.multisync.} =
+  beginOperation(client)
   discard await client.sendCommandChecked("NOOP")
 
 proc rset*(client: Pop3Client | AsyncPop3Client) {.multisync.} =
+  beginOperation(client)
   discard await client.sendCommandChecked("RSET")
 
 proc top*(client: Pop3Client | AsyncPop3Client,
@@ -300,6 +322,7 @@ proc top*(client: Pop3Client | AsyncPop3Client,
   ## Enforce maxMessageBytes on unstuffed content including internal CRLF.
   ## A message number below 1 raises ValueError before transmission.
   ## Zero lines requests headers only. Negative counts raise ValueError.
+  beginOperation(client)
   validateMessageNumber(msgNum)
   if lines < 0:
     raise newException(ValueError, "POP3 TOP line count must be nonnegative")
@@ -307,12 +330,14 @@ proc top*(client: Pop3Client | AsyncPop3Client,
   result = runIo(client, client.stream.readMessage())
 
 proc uidl*(client: Pop3Client | AsyncPop3Client): Future[seq[MessageUid]] {.multisync.} =
+  beginOperation(client)
   let lines = await client.sendCommandMulti("UIDL")
   result = parseUidl(lines)
 
 proc uidl*(client: Pop3Client | AsyncPop3Client,
            msgNum: int): Future[MessageUid] {.multisync.} =
   ## A message number below 1 raises ValueError before transmission.
+  beginOperation(client)
   validateMessageNumber(msgNum)
   let resp = await client.sendCommandChecked("UIDL " & $msgNum)
   result = parseMessageUid(resp.message)
@@ -321,6 +346,7 @@ proc quit*(client: Pop3Client | AsyncPop3Client) {.multisync.} =
   ## Wait for the full reply (including -ERR), then flush TLS close_notify.
   ## An interrupted reply can leave the outcome of DELE unknown. The stream
   ## stays closed on error. Reconnect before issuing another command.
+  beginOperation(client)
   # Detach before yielding so cleanup cannot issue a second QUIT.
   let stream = move(client.stream)
   defer: stream.close()
@@ -329,9 +355,12 @@ proc quit*(client: Pop3Client | AsyncPop3Client) {.multisync.} =
   runIo(client, stream.shutdownAfterReply())
 
 proc close*(client: Pop3Client | AsyncPop3Client) {.multisync.} =
-  ## Attempt QUIT once and suppress errors. This can commit deletions.
+  ## When idle, attempt QUIT once and suppress errors. This can commit deletions.
+  ## Abort other work without QUIT. An in-flight QUIT retains its stream.
   ## Await close() on AsyncPop3Client, even when used in defer.
-  if client.stream.isOpen:
+  if client.busy:
+    client.stream.close()
+  elif client.stream.isOpen:
     try:
       await client.quit()
     except CatchableError:

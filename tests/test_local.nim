@@ -662,3 +662,77 @@ template mailboxTests(constructor: untyped) =
 
 mailboxTests(newImapClient)
 mailboxTests(newAsyncImapClient)
+
+suite "POP3 exclusive access":
+  test "async STAT cannot interrupt RETR before the final dot":
+    withServer([reply("+OK ready\r\n"), expectCommand("RETR 1"),
+                reply("+OK\r\nfirst\r\n"), expectSilence(120),
+                reply("second\r\n.\r\n"), expectCommand("STAT"),
+                reply("+OK 1 13\r\n"), expectCommand("QUIT"), reply("+OK\r\n")], port):
+      let client = newAsyncPop3Client(Loopback, port)
+      waitFor client.connect()
+      let download = client.retr(1)
+      waitFor sleepAsync(40)
+      expect Pop3Error:
+        discard waitFor client.stat()
+      check (waitFor download) == "first\r\nsecond"
+      check (waitFor client.stat()).count == 1
+      waitFor client.quit()
+
+template popOwnershipTests(constructor: untyped) =
+  suite astToStr(constructor) & " exclusive access":
+    test "reconnect cannot replace a stream during LIST":
+      withServer([reply("+OK\r\n"), expectCommand("LIST"), reply("+OK\r\n1 42\r\n"),
+                  expectSilence(120), reply(".\r\n"), expectCommand("QUIT"),
+                  reply("+OK\r\n")], port):
+        let client = constructor(Loopback, port)
+        runClientCall(client.connect())
+        var rejected = false
+        sleepAsync(40).addCallback(proc() {.gcsafe.} =
+          try:
+            runClientCall(client.connect())
+          except Pop3Error:
+            rejected = true)
+        check runClientCall(client.list()) == @[MessageInfo(id: 1, size: 42)]
+        check rejected
+        runClientCall(client.close())
+
+    test "close interrupts TOP after DELE without sending QUIT":
+      let client = constructor(Loopback)
+      withServer([reply("+OK\r\n"), expectCommand("DELE 1"), reply("+OK\r\n"),
+                  expectCommand("TOP 2 0"), reply("+OK\r\nSubject: sample\r\n"),
+                  expectDisconnect()], port):
+        client.port = port
+        runClientCall(client.connect())
+        runClientCall(client.dele(1))
+        let active = client
+        sleepAsync(100).addCallback(proc() {.gcsafe.} = runClientCall(active.close()))
+        expect IncompleteResponseError:
+          discard runClientCall(client.top(2, 0))
+        runClientCall(client.close())
+      withServer(Pop3Greeting, port):
+        client.port = port
+        runClientCall(client.connect())
+        runClientCall(client.quit())
+
+    test "validation, refusal and timeout all release ownership":
+      let client = constructor(Loopback, limits = MailLimits(readTimeoutMs: 200))
+      withServer([reply("+OK\r\n"), expectCommand("UIDL 1"), reply("-ERR\r\n"),
+                  expectCommand("UIDL"), reply("+OK\r\n1 sample\r\n"),
+                  expectDisconnect()], port):
+        client.port = port
+        runClientCall(client.connect())
+        expect ValueError:
+          discard runClientCall(client.uidl(0))
+        expect Pop3Error:
+          discard runClientCall(client.uidl(1))
+        expect MailTimeoutError:
+          discard runClientCall(client.uidl())
+      withServer(Pop3Greeting, port):
+        client.port = port
+        client.limits = MailLimits()
+        runClientCall(client.connect())
+        runClientCall(client.close())
+
+popOwnershipTests(newPop3Client)
+popOwnershipTests(newAsyncPop3Client)

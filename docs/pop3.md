@@ -41,6 +41,20 @@ proc main() {.async.} =
 waitFor main()
 ```
 
+## One operation per client
+
+Finish each call before starting another on the same client. Overlapping
+commands, including reconnects, raise `Pop3Error` before sending anything.
+The first call keeps its connection through STLS negotiation, both steps of
+`login`, or the final dot of a multiline reply. This also applies to callbacks
+that run while a blocking call drives the async dispatcher.
+
+If you need to interrupt a download, call `close()` and handle the failure
+of the pending call before reconnecting. Closing during an active operation
+aborts the connection without QUIT, so it does not commit pending deletions.
+If QUIT has already started, `close()` leaves it to finish. Await the original
+`quit()` to learn whether the reply arrived.
+
 ## POP3 commands
 
 ### Connection
@@ -50,7 +64,7 @@ waitFor main()
 | `newPop3Client(host, port = Port(110), useSsl = false, limits = MailLimits(), caFile = "", startTls = false): Pop3Client` | Create synchronous POP3 client |
 | `newAsyncPop3Client(host, port = Port(110), useSsl = false, limits = MailLimits(), caFile = "", startTls = false): AsyncPop3Client` | Create asynchronous POP3 client |
 | `connect(client)` | Connect to server and read greeting |
-| `close(client)` | Gracefully disconnect (sends QUIT if connected) |
+| `close(client)` | Send QUIT when idle or interrupt active work as described above |
 
 ### Authentication
 
@@ -113,7 +127,7 @@ file paths.
 ## Deletion and cleanup
 
 `dele` marks a message for deletion. To keep the messages, call `rset`
-before ending the session. Both `quit` and the cleanup in `close` can
+before ending the session. Both `quit` and idle cleanup in `close` can
 commit deletions because both send QUIT.
 
 Use `quit()` to detect an interrupted reply or timeout. It waits for the

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Exclusive POP3 operations
+
+- Reject overlapping calls with `Pop3Error` before sending bytes or replacing
+  the connection. Both APIs keep ownership through STLS, USER and PASS,
+  multiline replies and QUIT.
+- Abort active work on `close()` without committing deletions. Preserve a
+  pending QUIT and keep idle cleanup unchanged.
+- Cover async overlap, blocking dispatcher callbacks, cleanup and recovery
+  after errors. Show sequential RETR and STAT in `examples/local_greetings.nim`.
+
 ### Async IMAP flag updates and public API checks
 
 - Fix compilation of async `store` and `uidStore` with flag arrays and
