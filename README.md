@@ -19,14 +19,20 @@ for IMAP, POP3 or SMTP. All three use only the Nim standard library.
 
 ## Installation
 
-You'll need Nim 2.0.0 or newer. To sign in, install OpenSSL and compile with `-d:ssl`.
+To install [v0.0.1](https://github.com/titanomachy/nim-mail/releases/tag/v0.0.1),
+use Nim 2.0.0 or newer. To sign in, install OpenSSL and compile with `-d:ssl`.
 
 ```sh
-nimble install https://github.com/titanomachy/nim-mail
+nimble install https://github.com/titanomachy/nim-mail@0.0.1
 ```
 
-Add `requires "https://github.com/titanomachy/nim-mail"` to your project's
-`.nimble` file. Import `nim_mail` for all three clients or just the module you need.
+To pin the same version in your project's `.nimble` file, add this line.
+
+```nim
+requires "https://github.com/titanomachy/nim-mail == 0.0.1"
+```
+
+Import `nim_mail` for all three clients or just the module you need.
 
 ## Quick start
 

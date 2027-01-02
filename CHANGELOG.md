@@ -1,15 +1,34 @@
 # Changelog
 
-## Unreleased
+## [0.0.1](https://github.com/titanomachy/nim-mail/releases/tag/v0.0.1) – 2027-01-02
 
-### Release candidate verification
+This first release provides blocking and async clients for IMAP, POP3 and
+SMTP. All three use the Nim standard library and require Nim 2.0.0 or newer.
 
-- Check all public async client overloads through aggregate and standalone
-  imports. Cover sequence arguments for STATUS and APPEND, default APPEND
-  flags and the SMTP upgrade identity. Verify returned flags in the STORE example.
-- Add parser, limits, SMTP and IDLE regressions to macOS and Windows CI.
-- Verify all 11 review fixes and independent TLS shutdown on Linux with
-  Nim 2.0.0 and 2.4.4. Check the API reference, OpenParser MIME round trips
+### Highlights
+
+- [IMAP](docs/imap.md) supports read-only UID synchronization, fetching
+  messages without marking them as read and live mailbox updates with IDLE.
+- [POP3](docs/pop3.md) lets you track downloads by unique ID, retrieve
+  raw messages and manage pending deletions.
+- [SMTP](docs/smtp.md) reports acceptance for each recipient and flags
+  uncertain delivery when the server's final acknowledgment is missing.
+- Sign-in requires [verified TLS](docs/connections.md). Install OpenSSL
+  and compile with `-d:ssl` for implicit TLS or a required upgrade.
+
+See the [quick start](README.md#quick-start) or try the
+[local inbox demo](README.md#try-it-without-an-account) without a mail account.
+
+### Release verification
+
+- Fixed timing races in the SMTP and IMAP IDLE loopback tests, including
+  the IDLE failure on macOS.
+- Checked all public async client overloads through aggregate and standalone
+  imports, including sequence arguments for STATUS and APPEND, default APPEND
+  flags and the SMTP upgrade identity. Verified returned flags in the STORE example.
+- Added parser, limits, SMTP and IDLE regressions to macOS and Windows CI.
+- Verified all 11 review fixes and independent TLS shutdown on Linux with
+  Nim 2.0.0 and 2.4.4. Checked the API reference, OpenParser MIME round trips
   and GreenMail delivery and post-IDLE reuse with Nim 2.4.4.
 
 ### IMAP IDLE deadlines

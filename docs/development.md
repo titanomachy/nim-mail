@@ -2,7 +2,7 @@
 
 ## Local testing
 
-Tested on Linux x86-64 with nim-mail 0.1.0, Nim 2.0.0 and 2.4.4 (C backend,
+Tested on Linux x86-64 with nim-mail 0.0.1, Nim 2.0.0 and 2.4.4 (C backend,
 ORC, threads on) and OpenSSL 3.5.10 in the client. Run from the repository root.
 The [GreenMail](#optional-greenmail-interoperability-test) and
 [MIME](#optional-mime-example) tests run separately.
