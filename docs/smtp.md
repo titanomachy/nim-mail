@@ -148,6 +148,44 @@ disconnects. Only Ada, whose RCPT succeeded, gets `deliveryUncertain`.
 nim c -r --outdir:build examples/local_envelope.nim
 ```
 
+## Async client
+
+This version of the [SMTP example](../README.md#send-email-with-smtp)
+submits a composed message to one recipient. Pass the server hostname,
+client domain, sender address, password, recipient address and message
+to `submit`. It uses the sender address as the login name.
+
+```nim
+import std/[asyncdispatch, net, options]
+import nim_mail/smtp
+
+proc submit(host, domain, sender, password, recipient, message: string) {.async.} =
+  let client = newAsyncSmtpClient(host, Port(465), useSsl = true)
+  defer: client.close()
+  if (await client.connect()).code != 220:
+    raise newException(SmtpError, "SMTP greeting refused")
+  if (await client.ehlo(domain)).code != 250:
+    raise newException(SmtpError, "EHLO refused")
+  await client.authPlain(sender, password)
+
+  let envelope = await client.beginEnvelope(message, sender, @[recipient])
+  if envelope.pending.isNone:
+    echo "Sender reply: ", envelope.senderReply.code
+    for entry in envelope.recipients:
+      echo entry.address, " ", entry.reply.code
+    return
+
+  let delivery = await client.sendData()
+  for entry in delivery.recipients:
+    echo entry.recipient.address, " ", entry.outcome
+  if delivery.reply.isSome and delivery.reply.get.code != 421:
+    discard await client.quit()
+```
+
+Use `await submit(...)` inside an async procedure or `waitFor submit(...)`
+at the program entry point. Check for [uncertain delivery](#smtp-envelopes)
+before retrying, even if the connection closed.
+
 ## Local discovery example
 
 Run the [loopback example](../examples/local_smtp.nim) without a mail account.

@@ -1,0 +1,8 @@
+{"version":3,"term":{"cols":36,"rows":11},"timestamp":1798901318,"command":"sh docs/recordings/inbox.sh","title":"nim-mail | Read an IMAP message without marking it as read","env":{"TERM":"xterm-256color"}}
+[0.005, "o", "\u001b[?25l\r\n  \u001b[1;36m$\u001b[0m build/local_inbox\r\n"]
+[0.551, "o", "  3 unread out of 128 messages\r\n\r\n"]
+[0.352, "o", "  \u001b[36mFrom:\u001b[0m Ada <ada@example.com>\r\n"]
+[0.351, "o", "  \u001b[36mSubject:\u001b[0m Lunch tomorrow?\r\n\r\n"]
+[0.552, "o", "  Meet at the station at noon?\r\n\r\n"]
+[0.901, "o", "  \u001b[1;32m3 messages still unread\u001b[0m\r\n"]
+[0.001, "x", "0"]

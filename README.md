@@ -2,89 +2,40 @@
 
 [![Coverage](https://titanomachy.github.io/nim-mail/coverage.svg)](https://github.com/titanomachy/nim-mail/actions/workflows/ci.yml)
 
-Read mail with IMAP or POP3 and send it with SMTP from Nim. Each protocol
-has a blocking client and an async client. Import `nim_mail` for all three
-or use one protocol module on its own.
+Read, send and synchronize email in Nim. Choose a blocking or async client
+for IMAP, POP3 or SMTP. All three use only the Nim standard library.
 
-- **IMAP** can fetch the original message by UID without marking it as read.
-- **POP3** can list persistent message IDs and download messages or previews.
-  Message numbers start at 1. Use `top(1, 0)` for the first message’s headers.
-- **SMTP** reports the outcome for each recipient, including cases where the
-  server may have accepted the message before the connection dropped.
+[Quick start](#quick-start) · [Examples](#examples) · [API reference](https://titanomachy.github.io/nim-mail/) · [Changelog](CHANGELOG.md)
 
-[API reference](https://titanomachy.github.io/nim-mail/) · [Changelog](CHANGELOG.md)
-
-## Contents
-
-- [Platform support](#platform-support)
-- [Requirements](#requirements)
-- [Installation](#installation)
-- [Quick start](#quick-start)
-- [API overview](#api-overview)
-  - [Connections](#connections)
-  - [Receiving mail](#receiving-mail)
-  - [Sending mail](#sending-mail)
-- [Examples](#examples)
-- [Development and documentation](#development-and-documentation)
-- [Protocol reference (RFCs)](#protocol-reference-rfcs)
-  - [POP3](docs/rfcs.md#pop3)
-  - [IMAP](docs/rfcs.md#imap)
-  - [SMTP](docs/rfcs.md#smtp)
-  - [TLS and certificate verification](docs/rfcs.md#tls-and-certificate-verification)
-  - [Authentication (SASL)](docs/rfcs.md#authentication-sasl)
-  - [Message format and MIME](docs/rfcs.md#message-format-and-mime)
-- [Attribution and license](#attribution-and-license)
-
-## Platform support
-
-The full suite passed locally on Linux x86-64 with Nim 2.0.0 and 2.4.4
-using the C backend. CI also targets Windows and macOS with stable Nim
-for parser, limits, transport, SMTP, IMAP IDLE and TLS tests.
-
-## Requirements
-
-- Nim 2.0.0 or newer. The protocol modules use only the Nim standard library.
-- OpenSSL and `-d:ssl` for TLS. All sign-in methods require verified TLS.
-- Optional [OpenParser](docs/development.md#optional-mime-example) for the
-  MIME example with Nim 2.2.10 or newer.
+| What would you like to do? | Start here |
+| --- | --- |
+| Read a message without marking it as read | [Local IMAP demo](#try-it-without-an-account) |
+| Watch for new mail | [IMAP IDLE](docs/imap.md#live-mailbox-updates) |
+| Resume a mailbox sync | [IMAP synchronization](docs/imap.md#read-only-synchronization) |
+| Download messages and track what you've saved | [POP3 example](#download-email-with-pop3) |
+| Send mail and check acceptance for each recipient | [SMTP example](#send-email-with-smtp) |
+| Decode text or add an attachment | [MIME example](#working-with-mime-and-attachments) |
+| Choose a port or adjust timeouts | [Connections and limits](docs/connections.md) |
 
 ## Installation
+
+You'll need Nim 2.0.0 or newer. To sign in, install OpenSSL and compile with `-d:ssl`.
 
 ```sh
 nimble install https://github.com/titanomachy/nim-mail
 ```
 
-To depend on the repository directly, add this line to your `.nimble` file.
-
-```nim
-requires "https://github.com/titanomachy/nim-mail"
-```
+Add `requires "https://github.com/titanomachy/nim-mail"` to your project's
+`.nimble` file. Import `nim_mail` for all three clients or just the module you need.
 
 ## Quick start
 
-From a checkout, run a read-only IMAP sync against a local test server.
-No account or credentials are needed.
-
-```sh
-nim c -r --outdir:build examples/local_uid_sync.nim
-```
-
-```text
-UID 3 disappeared after the search
-UID 42 returned 7 bytes
-No unseen messages
-```
-
-The [example](examples/local_uid_sync.nim) handles a mailbox whose UIDVALIDITY
-changed. The saved cursor is stale, so it checks both UIDs again. One message
-vanished between listing and fetching.
-
-For a real mailbox, save the following as `inbox.nim` and replace the host
-and username. Compile with `nim c -r -d:ssl inbox.nim`. The program prompts
-for a password and reads the first available UID from the snapshot.
+**Check your inbox with IMAP.** Save this as `inbox.nim` and replace the
+host and username. It prompts for your password and counts unread messages
+without downloading them.
 
 ```nim
-import std/[net, options, terminal]
+import std/[net, terminal]
 import nim_mail/imap
 
 proc main() =
@@ -94,183 +45,156 @@ proc main() =
   client.connect()
   client.login("user@example.com", password)
 
-  let inbox = client.examineUids("INBOX")
-  echo "Messages: ", inbox.uids.len
-  for uid in inbox.uids:
-    let source = client.uidSource(uid)
-    if source.isSome:
-      echo "UID ", uid, " returned ", source.get.len, " bytes"
-      break
+  let inbox = client.status("INBOX", ["MESSAGES", "UNSEEN"])
+  echo inbox.unseen, " unread out of ", inbox.exists, " messages"
 
 main()
 ```
 
-`uidSource` returns `none(string)` for a vanished message and `some("")`
-for an empty one. For the [async version](docs/imap.md#async-client), use
-`newAsyncImapClient` and await the network calls.
+Run `nim c -r -d:ssl inbox.nim`. You'll see a count such as `3 unread out of 128 messages`.
 
-## API overview
+### Try it without an account
 
-| Guide | Import | Start with |
-| --- | --- | --- |
-| [IMAP](docs/imap.md) | `nim_mail/imap` | `examineUids`, `uidSource`, [`idle`](docs/imap.md#live-mailbox-updates), `search`, `fetch`, `store` |
-| [POP3](docs/pop3.md) | `nim_mail/pop3` | `stat`, `uidl`, `retr`, `top` |
-| [SMTP](docs/smtp.md) | `nim_mail/smtp` | `ehlo`, `authPlain`, `authLogin`, `beginEnvelope`, `sendData` |
-| [TLS, limits and errors](docs/connections.md) | `nim_mail/types` | `MailLimits`, `MailError`, `MailTimeoutError` |
-
-### Connections
-
-Choose `useSsl = true` for implicit TLS or `startTls = true` for a required
-upgrade. Set the port explicitly. Both modes verify the server against
-system roots or a per-connection PEM `caFile`. See the [port table](docs/connections.md).
-
-The default `MailLimits` allow 5 seconds to connect, 5 seconds per socket
-wait and 15 seconds for the whole session, including time between commands.
-Each client has separate 1 MiB defaults for message data (`maxMessageBytes`)
-and server reply metadata (`maxMetadataBytes`). For large IMAP or POP3
-listings, raise the metadata limit before connecting.
-
-### Receiving mail
-
-For [IMAP synchronization](docs/imap.md#read-only-synchronization), store
-UIDVALIDITY with the UIDs for each account and mailbox. Both `search` and
-`uidSearch` return an empty sequence for an explicit empty result and raise
-`ImapError` if the server omits the [SEARCH response](docs/imap.md#search-criteria).
-
-For [IMAP IDLE](docs/imap.md#live-mailbox-updates), leave time for `DONE`
-and its reply within both the read and session limits. If either expires,
-`idle` raises `MailTimeoutError` and closes the connection.
-
-For [POP3 downloads](docs/pop3.md#download-messages-once), keep the identifiers
-from `uidl()` across sessions and pass the current message number to `retr()`.
-Wait for each [POP3 operation](docs/pop3.md#one-operation-per-client) to
-finish before starting another on the same client. Overlap raises `Pop3Error`.
-
-Both clients return message bytes. The [MIME example](docs/development.md#optional-mime-example)
-shows how to decode text and compose a multipart message with an attachment.
-
-### Sending mail
-
-After a successful EHLO and any required authentication, give
-`beginEnvelope` the message, return path and recipients separately.
-Check the sender and recipient replies. When `pending.isSome`, call
-`sendData()` once on the same client. Starting a replacement cancels the
-pending message even if validation fails. Correct the input and call
-`beginEnvelope` again before sending.
-
-| Outcome | What to do |
-| --- | --- |
-| `deliveryAccepted` | Record server acceptance for this recipient. |
-| `deliveryRefused` | Inspect the RCPT or DATA reply before deciding whether to retry. |
-| `deliveryUncertain` | Check whether the server queued the message before resending. |
-
-Run [the SMTP example](examples/local_envelope.nim) to compare a confirmed
-submission with one that loses its final reply. See the [SMTP guide](docs/smtp.md#smtp-envelopes)
-for empty headers, 8BITMIME, SMTPUTF8 and per-recipient handling.
+From a checkout, run the [local inbox example](examples/local_inbox.nim).
+It starts its own IMAP server, checks the same counts, then reads a sample
+message with `uidSource`. Watch the unread count stay at three.
 
 ```sh
-nim c -r --outdir:build examples/local_envelope.nim
+nim c -r --outdir:build examples/local_inbox.nim
 ```
+
+[![Local IMAP demo showing three unread messages before and after reading Ada's email](docs/images/inbox.gif)](examples/local_inbox.nim)
+
+[Recording source](docs/recordings/inbox.cast) · [IMAP guide](docs/imap.md) · [Async IMAP](docs/imap.md#async-client)
+
+## Download email with POP3
+
+POP3 numbers messages starting at 1. Save this as `download.nim`, replace
+the host and username, then run `nim c -r -d:ssl download.nim`.
+
+```nim
+import std/[net, terminal]
+import nim_mail/pop3
+
+proc main() =
+  let password = readPasswordFromStdin()
+  let client = newPop3Client("pop3.example.com", Port(995), useSsl = true)
+  defer: client.close()
+  client.connect()
+  client.login("user@example.com", password)
+
+  if client.stat().count > 0:
+    let message = client.retr(1)
+    echo "Downloaded ", message.len, " bytes"
+  else:
+    echo "Inbox is empty"
+
+main()
+```
+
+For a 2,481-byte message, you'll see `Downloaded 2481 bytes`. To
+[download each message once](docs/pop3.md#download-messages-once), save the
+IDs from `uidl()`. Message numbers can change between sessions.
+
+**Deleting mail?** After `dele()`, both `quit()` and `close()` on an idle
+client can commit deletions. Call [`rset()`](docs/pop3.md#deletion-and-cleanup) first to undo them.
+
+[POP3 guide](docs/pop3.md) · [Async POP3](docs/pop3.md#async-client)
+
+## Send email with SMTP
+
+**This sends a real message.** Save it as `send.nim` and replace the server
+and client domain. Use your own email address for both sender and recipient
+on the first run. The example uses the sender address to sign in.
+
+```nim
+import std/[net, options, terminal, times]
+import nim_mail/smtp
+
+proc main() =
+  let sender = "user@example.com"
+  let recipient = "ada@example.com"
+  let password = readPasswordFromStdin()
+  let client = newSmtpClient("smtp.example.com", Port(465), useSsl = true)
+  defer: client.close()
+  if client.connect().code != 220 or client.ehlo("client.example.com").code != 250:
+    raise newException(SmtpError, "SMTP greeting or EHLO refused")
+  client.authPlain(sender, password)
+
+  let date = now().utc.format("ddd, dd MMM yyyy HH:mm:ss") & " +0000"
+  let message = "From: " & sender & "\nTo: " & recipient & "\nDate: " & date &
+                "\nSubject: Lunch tomorrow?\n\nMeet at the station at noon?"
+  let envelope = client.beginEnvelope(message, sender, @[recipient])
+  if envelope.pending.isNone:
+    echo "Sender reply: ", envelope.senderReply.code
+    for entry in envelope.recipients:
+      echo entry.address, " ", entry.reply.code
+    return
+
+  let delivery = client.sendData()
+  for entry in delivery.recipients:
+    echo entry.recipient.address, " ", entry.outcome
+  if delivery.reply.isSome and delivery.reply.get.code != 421:
+    discard client.quit()
+
+main()
+```
+
+Run `nim c -r -d:ssl send.nim`. Output like `ada@example.com deliveryAccepted`
+means the server accepted the message. For **`deliveryUncertain`**, check
+whether the server queued it before retrying to avoid sending a duplicate.
+
+[SMTP guide](docs/smtp.md) · [Async SMTP](docs/smtp.md#async-client) · [Try a local submission](examples/local_envelope.nim)
+
+## Async support
+
+Import `std/asyncdispatch` and use `newAsyncImapClient`, `newAsyncPop3Client`
+or `newAsyncSmtpClient`. Await each network call before starting another
+on the same client. For [cleanup](docs/connections.md#ending-a-session),
+use `defer: await client.close()` for IMAP and POP3, and `defer: client.close()` for SMTP.
+
+## TLS and authentication
+
+Sign-in requires verified TLS. Set the port explicitly. Use `useSsl = true`
+for TLS from the start or `startTls = true` for a required upgrade.
+See the [port table](docs/connections.md) and [SMTP sign-in on port 587](docs/smtp.md#smtp-sign-in).
+
+The default session lasts up to 15 seconds, including idle time. Message
+data and reply metadata each have a 1 MiB limit. Adjust [`MailLimits`](docs/connections.md#session-limits)
+before connecting for longer sessions or larger messages.
+
+## Working with MIME and attachments
+
+IMAP and POP3 return raw messages. SMTP accepts a message you've composed.
+The optional [OpenParser example](docs/development.md#optional-mime-example)
+decodes text and sends a multipart message with an attachment. It requires Nim 2.2.10 or newer.
 
 ## Examples
 
-Run any of these from the repository root with
-`nim c -r -d:ssl --outdir:build examples/NAME.nim`. They use loopback
-servers or simulated time.
+Run any of these [examples](examples/) from the repository root without a mail
+account. Replace `NAME` in `nim c -r -d:ssl --outdir:build examples/NAME.nim`.
 
-| Example | What it demonstrates |
+| Explore | Examples |
 | --- | --- |
-| [local_greetings](examples/local_greetings.nim) | IMAP APPEND and STATUS after greeting, plus async POP3 RETR followed by STAT |
-| [local_uid_sync](examples/local_uid_sync.nim) | Changed UIDVALIDITY and a missing message |
-| [local_idle](examples/local_idle.nim) | Stop IDLE early, drain queued updates and listen again on the same connection |
-| [local_fetch](examples/local_fetch.nim) | A byte-for-byte IMAP FETCH across split reads |
-| [local_mailboxes](examples/local_mailboxes.nim) | LIST and LSUB preserve literal quotes and spaces in mailbox names |
-| [local_store](examples/local_store.nim) | Update flags asynchronously by sequence number and UID, then read the returned flags |
-| [local_limits](examples/local_limits.nim) | IMAP literal limits, POP3 dot removal and SMTP multiline limits |
-| [session_limits](examples/session_limits.nim) | A fixed deadline across successive reads |
-| [local_smtp](examples/local_smtp.nim) | Greeting, EHLO capabilities and QUIT |
-| [local_envelope](examples/local_envelope.nim) | Mixed RCPT replies and uncertain delivery |
+| Read and sync | [Inbox](examples/local_inbox.nim) · [UID sync](examples/local_uid_sync.nim) · [Live updates](examples/local_idle.nim) · [Raw messages](examples/local_fetch.nim) |
+| Manage mail | [Folders](examples/local_mailboxes.nim) · [Flags](examples/local_store.nim) · [IMAP and POP3](examples/local_greetings.nim) |
+| Send mail | [Server capabilities](examples/local_smtp.nim) · [Mixed recipient outcomes](examples/local_envelope.nim) |
+| Test connections | [Size limits](examples/local_limits.nim) · [Deadlines](examples/session_limits.nim) · [TLS shutdown](examples/local_tls_shutdown.nim) |
 
-[local_mime](examples/local_mime.nim) needs the [OpenParser setup](docs/development.md#optional-mime-example).
-The remaining examples connect to a server you specify. Follow the build
-and run instructions for [TLS greetings](docs/connections.md),
-[IMAP or POP3 login](docs/connections.md#sign-in-with-a-required-upgrade)
-and [SMTP authentication](docs/smtp.md#smtp-sign-in).
+## Platform support
+
+The full suite passed on Linux x86-64 with Nim 2.0.0 and 2.4.4 (C backend).
+[CI](.github/workflows/ci.yml) runs a subset on Windows and macOS with stable Nim.
 
 ## Development and documentation
 
-```sh
-nimble test          # Imports, parsers, limits, loopback servers and TLS variants
-nimble integration   # Loopback and TLS tests only
-nimble docs          # Open build/pages/index.html
-```
+Run `nimble test` for the full core suite, `nimble integration` for local
+server tests or `nimble docs` to build the API reference in `build/pages/`.
 
-The import checks compile every public async client operation through both
-`nim_mail` and the individual protocol modules with Nimble lookup disabled.
-They open no connections. To see both forms of IMAP flag updates on a
-loopback server, run `nim c -r -d:ssl --outdir:build examples/local_store.nim`.
-
-The tests use the OpenSSL command-line tools to create temporary certificates.
-Both suites check that the loopback server accepts a TLS `close_notify` and
-rejects bare TCP EOF, extra application bytes and a silent client.
-
-Both IMAP clients wait for the matching tagged LOGOUT reply after BYE.
-On verified TLS they then send `close_notify` within the remaining session
-budget. Use `logout()` to detect an incomplete reply or timeout. Use
-`close()` for cleanup. It logs out if the connection is still open and
-suppresses logout errors. Calling it after `logout()` is safe.
-
-POP3 and SMTP send `close_notify` after a complete QUIT reply on verified
-TLS. Their cleanup behavior differs.
-
-- **POP3** When idle, `close()` attempts QUIT once and suppresses errors.
-  It leaves a pending QUIT alone and aborts other active work without QUIT.
-  QUIT can commit pending deletions.
-  Explicit `quit()` raises `Pop3Error` for blank or malformed replies.
-  Both `+OK` and `-ERR` return normally. To [verify deletions](docs/pop3.md#deletion-and-cleanup),
-  compare saved UIDs with a fresh listing after reconnecting.
-- **SMTP** `quit()` returns the full reply, including refusals. A 421 closes
-  the connection immediately. Use `defer: client.close()` for synchronous
-  local cleanup with either API. It never sends QUIT. If DATA was accepted,
-  a later QUIT failure is no reason to resend the message.
-
-The [loopback example](examples/local_tls_shutdown.nim) checks alert receipt
-for all three protocols, checks a saved UID after a malformed POP3 QUIT reply and
-shows how SMTP `close()` disconnects without sending QUIT.
-The SMTP server sends its own alert before reading the client's alert.
-The shutdown write shares the session deadline and is capped by
-`readTimeoutMs`. On timeout, reconnect before issuing another command.
-The Linux tests force short writes, blocked sends and write errors, then
-check that late callbacks leave a reused socket descriptor untouched.
-
-```sh
-nim c -r -d:ssl --outdir:build examples/local_tls_shutdown.nim
-```
-
-On Linux, run `sh tests/openssl_shutdown.sh` with a C compiler, OpenSSL
-headers and libraries, and the OpenSSL CLI. A separate server counts incoming
-`close_notify` alerts for TLS 1.2 and 1.3. It tests both shutdown orders,
-both APIs, and implicit and upgraded TLS. Expect one alert per session across
-160 IMAP, 32 POP3 and 16 SMTP sessions. Four deliberate TCP disconnects
-must fail the server check.
-
-[GitHub Actions](.github/workflows/ci.yml) runs the core suite and the
-[independent shutdown probe](docs/development.md#tls-shutdown) on Nim 2.0.0
-and stable. The stable job also measures coverage, builds the API reference
-and checks MIME round trips and GreenMail interoperability.
-See [development and testing](docs/development.md) to reproduce these checks
-and generate the coverage badge locally.
-
-## Protocol reference (RFCs)
-
-The [RFC guide](docs/rfcs.md) lists the standards behind POP3, IMAP, SMTP,
-TLS, authentication and message formats, with notes on how nim-mail uses them.
+[Development and testing](docs/development.md) · [API reference](https://titanomachy.github.io/nim-mail/) · [Protocol standards](docs/rfcs.md)
 
 ## Attribution and license
 
 `nim-mail` began as a fork of [akvilary/mailclient](https://github.com/akvilary/mailclient),
-an IMAP and POP3 client library for Nim written by [Andrey Smirnov](https://github.com/akvilary)
-and released under the MIT License. We built `nim-mail` as a new, standalone
-library on top of that codebase.
-
-`nim-mail` is also released under the [MIT License](LICENSE).
+an MIT-licensed IMAP and POP3 library by [Andrey Smirnov](https://github.com/akvilary).
+This standalone library is also released under the [MIT License](LICENSE).

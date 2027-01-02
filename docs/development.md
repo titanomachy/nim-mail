@@ -52,6 +52,13 @@ extra application bytes, missing alerts and stalled clients. A complete
 sign-off must yield an incoming TLS alert. Truncated replies must still
 fail explicit sign-off.
 
+The [shutdown example](../examples/local_tls_shutdown.nim) checks alert
+receipt for all three protocols. It also checks a saved POP3 UID after a
+malformed QUIT reply and demonstrates how SMTP `close()` disconnects
+without QUIT. The SMTP server sends its own alert first. Linux tests force
+short writes, blocked sends and write errors, then check that late callbacks
+leave a reused socket descriptor untouched.
+
 Linux CI also runs a separate C server outside the coverage measurement.
 Use a C11 compiler, the OpenSSL CLI and development headers and libraries
 with TLS 1.2 and 1.3 enabled (`openssl` and `libssl-dev` on Ubuntu).
@@ -132,6 +139,24 @@ sample.bin (5 bytes)
 
 The optional tests compare the text and attachment bytes for both client
 APIs. The transport modules and `nimble test` require no OpenParser checkout.
+
+## README recording
+
+The [inbox demo](../examples/local_inbox.nim) uses a scripted IMAP server
+on loopback. The [recording script](recordings/inbox.sh) adds color and
+short pauses to the program's output. Run these commands from the repository
+root to refresh the [recording](recordings/inbox.cast) and [GIF](images/inbox.gif).
+Skip the first two commands to render the existing recording.
+
+```sh
+nim c --outdir:build examples/local_inbox.nim
+asciinema record --headless --quiet --return --capture-env TERM \
+  --window-size 36x11 --title "nim-mail | Read an IMAP message without marking it as read" \
+  --command 'sh docs/recordings/inbox.sh' --overwrite docs/recordings/inbox.cast
+agg --text-font-family 'JetBrainsMono Nerd Font Mono' --font-size 20 \
+  --line-height 1.4 --renderer swash --theme dracula --last-frame-duration 3 \
+  --select '0.01..' docs/recordings/inbox.cast docs/images/inbox.gif
+```
 
 ## Coverage and GitHub Pages
 
