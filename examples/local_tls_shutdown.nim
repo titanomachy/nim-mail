@@ -1,6 +1,6 @@
 ## Run with nim c -r -d:ssl --outdir:build examples/local_tls_shutdown.nim
 ## Repository-only example of mail protocol and transport shutdown on loopback.
-import std/[asyncdispatch, atomics, os, osproc, tempfiles]
+import std/[asyncdispatch, atomics, os, osproc, sequtils, tempfiles]
 import nim_mail/[imap, pop3, smtp, private/transport]
 import ../tests/local_server
 
@@ -16,7 +16,7 @@ proc main() =
   if status != 0: quit("Cannot create loopback certificate", QuitFailure)
 
   withServer([startTls(cert, key), reply("done\r\n"), expectTlsShutdown()], port):
-    let stream = newMailStream(MailLimits(), Loopback)
+    let stream = newMailStream(MailLimits())
     defer: stream.close() # Abort on an incomplete or unexpected reply.
     waitFor stream.open(Loopback, port, true, cert)
     if waitFor(stream.readLine()) != "done":
@@ -33,26 +33,33 @@ proc main() =
     waitFor client.logout()
   echo "Loopback server received close_notify after IMAP LOGOUT"
 
-  # An incomplete QUIT leaves the client disconnected. Reuse it only after
-  # connecting again. Never replay a previous session's deletions.
+  # The loopback server simulates a signed-in mailbox across two sessions.
   let pop = newPop3Client(Loopback, useSsl = true, caFile = cert)
+  var savedUid: string
   withServer([startTls(cert, key), reply("+OK ready\r\n"),
-              expectCommand("QUIT"), reply("+OK part"), dropWithoutAlert()], port):
+              expectCommand("UIDL 2"), reply("+OK 2 sample-id\r\n"),
+              expectCommand("DELE 2"), reply("+OK\r\n"),
+              expectCommand("QUIT"), reply("+OKAY\r\n"), expectAbort()], port):
     pop.port = port
     pop.connect()
     defer: pop.close()
+    savedUid = pop.uidl(2).uid
+    pop.dele(2)
     try:
       pop.quit()
-      raise newException(IOError, "Expected an interrupted QUIT")
-    except IncompleteResponseError:
-      # The deferred close cannot repeat QUIT on this disconnected client.
-      echo "POP3 QUIT interrupted, reconnecting"
+      raise newException(IOError, "Expected a malformed QUIT reply")
+    except Pop3Error:
+      echo "POP3 deletion outcome unknown, reconnecting"
 
   withServer([startTls(cert, key), reply("+OK ready\r\n"),
+              expectCommand("UIDL"), reply("+OK\r\n1 sample-id\r\n.\r\n"),
               expectCommand("QUIT"), reply("+OK bye\r\n"), expectTlsShutdown()], port):
     pop.port = port
     pop.connect()
     defer: pop.close()
+    # Message numbers can change. Never replay DELE with the old number.
+    if pop.uidl().anyIt(it.uid == savedUid):
+      echo "The marked message is still present"
     pop.quit()
   echo "Loopback server received close_notify after POP3 QUIT"
 

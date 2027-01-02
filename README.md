@@ -213,15 +213,17 @@ TLS. Their cleanup behavior differs.
 
 - **POP3** When idle, `close()` attempts QUIT once and suppresses errors.
   It leaves a pending QUIT alone and aborts other active work without QUIT.
-  QUIT can commit pending deletions. Explicit `quit()` reports interrupted
-  replies and timeouts but returns normally on a complete `-ERR`.
+  QUIT can commit pending deletions.
+  Explicit `quit()` raises `Pop3Error` for blank or malformed replies.
+  Both `+OK` and `-ERR` return normally. To [verify deletions](docs/pop3.md#deletion-and-cleanup),
+  compare saved UIDs with a fresh listing after reconnecting.
 - **SMTP** `quit()` returns the full reply, including refusals. A 421 closes
   the connection immediately. Use `defer: client.close()` for synchronous
   local cleanup with either API. It never sends QUIT. If DATA was accepted,
   a later QUIT failure is no reason to resend the message.
 
 The [loopback example](examples/local_tls_shutdown.nim) checks alert receipt
-for all three protocols, reconnects after an interrupted POP3 QUIT and
+for all three protocols, checks a saved UID after a malformed POP3 QUIT reply and
 shows how SMTP `close()` disconnects without sending QUIT.
 The SMTP server sends its own alert before reading the client's alert.
 The shutdown write shares the session deadline and is capped by

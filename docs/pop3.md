@@ -130,9 +130,18 @@ file paths.
 before ending the session. Both `quit` and idle cleanup in `close` can
 commit deletions because both send QUIT.
 
-Use `quit()` to detect an interrupted reply or timeout. It waits for the
-whole line before [TLS shutdown](connections.md#ending-a-session) and
-returns no status, even for `-ERR`. If the reply is interrupted, the
-deletion outcome may be unknown. Reconnect and verify mailbox state.
-Cleanup with `close()` suppresses errors and never retries QUIT. Await
-either call on an async client.
+Explicit `quit()` accepts `+OK` and `-ERR` alone or followed by a space
+and text. Both trigger bounded [TLS shutdown](connections.md#ending-a-session)
+and return no status. A normal return therefore cannot confirm deletion.
+
+A blank or malformed reply raises `Pop3Error` without exposing server text.
+A timeout raises `MailTimeoutError` and an interrupted line raises
+`IncompleteResponseError`. In each case the connection closes and the
+deletion outcome is unknown. Cleanup with `close()` suppresses errors and
+never retries QUIT. Await either call on an async client.
+
+When UIDL is available, save each message's UID before calling `dele`.
+To verify the outcome, reconnect to the same account, sign in and compare
+the saved UIDs with a fresh `uidl()` listing. A matching UID means the
+message is still present. Never repeat DELE using an old message number.
+See the [loopback example](../examples/local_tls_shutdown.nim).

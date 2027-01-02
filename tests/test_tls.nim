@@ -581,6 +581,24 @@ when defined(ssl) and not defined(nimDisableCertificateValidation):
         let client = constructor(Loopback, useSsl = true, caFile = ca)
         let deleting = implicit & @[expectCommand("DELE 1"), reply("+OK\r\n"),
                                     expectCommand("QUIT")]
+        for line in ["", "unknown", "+OKAY", "-ERROR"]:
+          for explicit in [true, false]:
+            withServer(deleting & @[reply(line & "\r\n"), expectAbort()], port):
+              client.port = port
+              run client.connect()
+              run client.dele(1)
+              if explicit:
+                expect Pop3Error: run client.quit()
+              else:
+                run client.close()
+              run client.close()
+        for line in ["+OK", "-ERR", "+OK bye", "-ERR refused"]:
+          withServer(deleting & @[reply(line & "\r\n"), expectTlsShutdown()], port):
+            client.port = port
+            run client.connect()
+            run client.dele(1)
+            run client.quit()
+            run client.close()
         withServer(deleting & @[reply("+OK part"), dropWithoutAlert()], port):
           client.port = port
           run client.connect()

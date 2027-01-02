@@ -202,6 +202,36 @@ proc messageScript(data: string): seq[Step] =
 
 template messageTests(label, constructor: untyped) =
   suite label:
+    test "QUIT after DELE requires an exact status and never retries":
+      let client = constructor(Loopback)
+      let deleting = @[reply("+OK ready\r\n"), expectCommand("DELE 1"),
+                       reply("+OK\r\n"), expectCommand("QUIT")]
+      for line in ["", "unknown", "+OKAY", "-ERROR", "+OK\tprivate", "-ERR\tprivate"]:
+        withServer(deleting & @[reply(line & "\r\n"), expectDisconnect()], port):
+          client.port = port
+          runClientCall(client.connect())
+          runClientCall(client.dele(1))
+          try:
+            runClientCall(client.quit())
+            fail()
+          except Pop3Error as error:
+            check error.msg.startsWith("Invalid POP3 QUIT reply")
+            check "private" notin error.msg
+          runClientCall(client.close())
+      withServer(deleting & @[reply("+OK part")], port):
+        client.port = port
+        runClientCall(client.connect())
+        runClientCall(client.dele(1))
+        expect IncompleteResponseError: runClientCall(client.quit())
+        runClientCall(client.close())
+      for line in ["+OK", "-ERR", "+OK bye", "-ERR refused"]:
+        withServer(deleting & @[reply(line & "\r\n"), expectDisconnect()], port):
+          client.port = port
+          runClientCall(client.connect())
+          runClientCall(client.dele(1))
+          runClientCall(client.quit())
+          runClientCall(client.close())
+
     test "malformed metadata leaves subsequent replies synchronized":
       withServer([reply("+OK ready\r\n"),
                   expectCommand("STAT"), reply("+OK 2\r\n"),

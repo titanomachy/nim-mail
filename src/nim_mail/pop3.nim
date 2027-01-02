@@ -62,18 +62,25 @@ proc newAsyncPop3Client*(host: string, port = Port(110),
 # Parsing (pure functions — no I/O)
 # ---------------------------------------------------------------------------
 
+type ReplyStatus = enum
+  statusOk, statusError, statusUnknown
+
+func replyStatus(line: string): ReplyStatus =
+  if line == "+OK" or line.startsWith("+OK "): statusOk
+  elif line == "-ERR" or line.startsWith("-ERR "): statusError
+  else: statusUnknown
+
 proc parseResponse*(line: string): Pop3Response =
   ## Preserve unknown status lines verbatim as unsuccessful replies.
-  if line == "+OK" or line.startsWith("+OK "):
+  case replyStatus(line)
+  of statusOk:
     result.ok = true
     if line.len > 3:
       result.message = line[4..^1]
-  elif line == "-ERR" or line.startsWith("-ERR "):
-    result.ok = false
+  of statusError:
     if line.len > 4:
       result.message = line[5..^1]
-  else:
-    result.ok = false
+  of statusUnknown:
     result.message = line
 
 proc metadataFields(line: string): tuple[first, second: string] =
@@ -343,15 +350,18 @@ proc uidl*(client: Pop3Client | AsyncPop3Client,
   result = parseMessageUid(resp.message)
 
 proc quit*(client: Pop3Client | AsyncPop3Client) {.multisync.} =
-  ## Wait for the full reply (including -ERR), then flush TLS close_notify.
-  ## An interrupted reply can leave the outcome of DELE unknown. The stream
-  ## stays closed on error. Reconnect before issuing another command.
+  ## Both +OK and -ERR trigger bounded TLS shutdown and return no status.
+  ## Blank or malformed replies raise Pop3Error. After DELE, reconnect and
+  ## check saved UIDs if the reply was invalid or interrupted. The stream
+  ## stays closed on error and cleanup never retries QUIT.
   beginOperation(client)
   # Detach before yielding so cleanup cannot issue a second QUIT.
   let stream = move(client.stream)
   defer: stream.close()
   runIo(client, stream.send("QUIT\r\n"))
-  discard runIo(client, stream.readLine())
+  let line = runIo(client, stream.readLine())
+  if replyStatus(line) == statusUnknown:
+    raise newPop3Error("Invalid POP3 QUIT reply")
   runIo(client, stream.shutdownAfterReply())
 
 proc close*(client: Pop3Client | AsyncPop3Client) {.multisync.} =

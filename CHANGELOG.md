@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### POP3 sign-off after deletion
+
+- Reject blank and malformed QUIT replies with a redacted `Pop3Error`.
+  Preserve timeout and EOF errors. Both `+OK` and `-ERR` still trigger
+  bounded TLS shutdown and return no status.
+- Test both clients after DELE, including cleanup without a second QUIT
+  and reconnects. Show how to verify deletion by UID in the POP3 guide
+  and `examples/local_tls_shutdown.nim`.
+
 ### Exclusive POP3 operations
 
 - Reject overlapping calls with `Pop3Error` before sending bytes or replacing
