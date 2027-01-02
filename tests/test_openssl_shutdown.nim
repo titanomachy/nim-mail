@@ -6,7 +6,7 @@ import nim_mail/private/transport
 const host = "127.0.0.1"
 
 proc abortAfterReply(port: Port) =
-  let stream = newMailStream(MailLimits(), host)
+  let stream = newMailStream(MailLimits())
   defer: stream.close()
   waitFor stream.open(host, port, true, "server.pem")
   doAssert waitFor(stream.readLine()) == "220 ready"

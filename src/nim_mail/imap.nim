@@ -539,7 +539,7 @@ proc connect*(client: ImapClient | AsyncImapClient) {.multisync.} =
   beginOperation(client)
   client.stream.close()
   validateTlsMode(client.useSsl, client.startTls)
-  client.stream = newMailStream(client.limits, client.host)
+  client.stream = newMailStream(client.limits)
   runIo(client, client.stream.open(client.host, client.port, client.useSsl, client.caFile))
   client.capabilities.setLen(0)
   let greeting = runIo(client, client.stream.readLine())

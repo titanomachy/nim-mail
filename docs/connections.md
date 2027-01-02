@@ -6,6 +6,12 @@ All sign-in methods require verified TLS. Compile with OpenSSL support.
 nim c -d:ssl your_app.nim
 ```
 
+Pass a hostname or an IPv4 or IPv6 literal. Clients resolve hostnames with
+`AF_UNSPEC` and try TCP addresses in system resolver order, including hosts
+with only IPv6 records. All attempts share one connect deadline. A stalled
+address can consume the remaining time. TLS uses the original hostname for
+SNI and certificate verification. A TLS failure ends the connection.
+
 Choose one mode for each client. The constructor flags do not change the port.
 
 | Mode | Constructor option | IMAP | POP3 | SMTP |

@@ -10,7 +10,7 @@ proc sendTarget(): cint {.importc, cdecl.}
 proc sentExactlyOnce(): cint {.importc, cdecl.}
 
 proc readyStream(port: Port, limits: MailLimits): MailStream =
-  result = newMailStream(limits, Loopback)
+  result = newMailStream(limits)
   waitFor result.open(Loopback, port, true, directory / "trusted.pem")
   require waitFor(result.readLine()) == "done"
 
@@ -74,7 +74,7 @@ proc shutdownWrites() =
       let baseline = activeDescriptors()
       withServer([expectCommand("PING"), reply("pong\r\n"),
                   expectCommand("NEW"), reply("fresh\r\n")], otherPort):
-        let other = newMailStream(MailLimits(sessionTimeoutMs: 1000), Loopback)
+        let other = newMailStream(MailLimits(sessionTimeoutMs: 1000))
         defer: other.close()
         waitFor other.open(Loopback, otherPort, false, "")
         withServer(opening & @[pauseMs(500)], port):

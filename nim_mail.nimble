@@ -20,6 +20,7 @@ proc runSuite(name: string, flags = "-d:ssl", variant = "") =
   exec "nim c -r --outdir:build " & options & " tests/test_" & name & ".nim"
 
 proc runIntegration() =
+  runSuite("transport")
   runSuite("smtp")
   runSuite("local")
   runSuite("idle")

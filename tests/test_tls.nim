@@ -22,6 +22,7 @@ when defined(ssl) and not defined(nimDisableCertificateValidation):
     generate("req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 " &
       "-nodes -subj /CN=localhost -keyout server.key -out server.csr")
     for (name, names) in [("valid", "DNS:localhost,IP:127.0.0.1"),
+                        ("dns", "DNS:localhost"),
                         ("wrong", "DNS:elsewhere.invalid,IP:127.0.0.2")].items:
       writeFile(directory / "extensions", "subjectAltName=" & names & "\n")
       generate("x509 -req -in server.csr -CA trusted.pem -CAkey trusted.key " &
@@ -38,8 +39,8 @@ when defined(ssl) and not defined(nimDisableCertificateValidation):
   template tlsTests(constructor, greeting: untyped) =
     suite astToStr(constructor):
       test "private CA and matching DNS or IP SAN":
-        for host in ["localhost", Loopback]:
-          withServer([startTls(directory / "valid.pem", directory / "server.key"),
+        for (host, certificate) in [("localhost", "dns.pem"), (Loopback, "valid.pem")].items:
+          withServer([startTls(directory / certificate, directory / "server.key"),
                       reply(greeting), dropConnection()], port):
             let client = constructor(host, port, useSsl = true, caFile = directory / "trusted.pem")
             run client.connect()
@@ -777,7 +778,7 @@ when defined(ssl) and not defined(nimDisableCertificateValidation):
           if serverFirst: script.add sendTlsShutdown(sent)
           script.add expectTlsShutdown()
           withServer(script, port):
-            let stream = newMailStream(MailLimits(), Loopback)
+            let stream = newMailStream(MailLimits())
             defer: stream.close()
             waitFor stream.open(Loopback, port, true, directory / "trusted.pem")
             check waitFor(stream.readLine()) == "done"
@@ -798,7 +799,7 @@ when defined(ssl) and not defined(nimDisableCertificateValidation):
             waitFor stream.shutdown()
       test "plaintext closes directly and rejects buffered reads and new writes":
         withServer([reply("done\r\nextra\r\n"), expectDisconnect()], port):
-          let stream = newMailStream(MailLimits(), Loopback)
+          let stream = newMailStream(MailLimits())
           defer: stream.close()
           waitFor stream.open(Loopback, port, false, "")
           check waitFor(stream.readLine()) == "done"

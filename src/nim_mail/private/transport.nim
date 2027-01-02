@@ -1,11 +1,11 @@
 ## Both APIs use unbuffered async sockets so each wait, including writes,
 ## can be interrupted. Blocking callers drive the same operations with waitFor.
-import std/[asyncdispatch, asyncnet, monotimes, times, net, options, os, strutils]
+import std/[asyncdispatch, asyncnet, monotimes, times, nativesockets, net, options, os, strutils]
 import ../types
 
 type MailStream* = ref object
   socket: AsyncSocket
-  ready, verified: bool
+  ready, verified, closed: bool
   shutdownFuture: Future[void]
   limits*: MailLimits
   session: MailSession
@@ -14,17 +14,16 @@ type MailStream* = ref object
   scheduled: string
   writeAt: MonoTime
 
-proc newMailStream*(limits: MailLimits, host: string): MailStream =
-  let session = startSession(limits)
-  let domain = if ':' in host and host.isIpAddress: AF_INET6 else: AF_INET
-  MailStream(session: session, limits: limits,
-             socket: newAsyncSocket(domain, buffered = false))
+proc newMailStream*(limits: MailLimits): MailStream =
+  MailStream(session: startSession(limits), limits: limits)
 
 proc close*(stream: MailStream) =
   ## Abort immediately unless normal shutdown already owns the socket.
-  if stream != nil and stream.shutdownFuture == nil and not stream.socket.isClosed:
+  if stream != nil and stream.shutdownFuture == nil:
+    stream.closed = true
     stream.ready = false
-    stream.socket.close()
+    if stream.socket != nil and not stream.socket.isClosed:
+      stream.socket.close()
 
 proc isOpen*(stream: MailStream): bool =
   stream != nil and stream.ready and not stream.socket.isClosed
@@ -196,6 +195,47 @@ proc requireTls*(stream: MailStream) =
   if not stream.verified:
     raise newException(MailTlsError, "Authentication requires verified TLS")
 
+when defined(macosx) or defined(freebsd) or defined(netbsd) or defined(dragonfly):
+  var noSigPipeOption {.importc: "SO_NOSIGPIPE", header: "<sys/socket.h>".}: cint
+
+proc connectDeadline(stream: MailStream): MonoTime =
+  getMonoTime() + initDuration(milliseconds = stream.limits.connectTimeoutMs)
+
+proc remainingMs(deadline: MonoTime): int =
+  result = (deadline - getMonoTime()).inMilliseconds.int
+  if result < 1:
+    raise newException(MailTimeoutError, "mail connection deadline exhausted")
+
+proc dial(stream: MailStream, host: string, port: Port, deadline: MonoTime) {.async.} =
+  # Keep ownership of each pending socket so a timeout can close it immediately.
+  if host.len == 0 or '\0' in host:
+    raise newException(ValueError, "Invalid mail server host")
+  let addresses = getAddrInfo(host, port, AF_UNSPEC)
+  defer: freeAddrInfo(addresses)
+  var candidate = addresses
+  var lastError: ref OSError
+  while candidate != nil:
+    let address = candidate
+    candidate = candidate.ai_next
+    let domain = address.ai_family.toKnownDomain()
+    if domain.isNone or domain.get notin {AF_INET, AF_INET6}: continue
+    let numeric = getAddrString(address.ai_addr)
+    let budget = deadline.remainingMs()
+    try:
+      stream.socket = newAsyncSocket(domain.get, buffered = false)
+      when declared(noSigPipeOption):
+        stream.socket.getFd().setSockOptInt(SOL_SOCKET, noSigPipeOption, 1)
+      waitWithinBudget(stream, budget, stream.socket.connect(numeric, port))
+      discard deadline.remainingMs()
+      return
+    except OSError as error:
+      if stream.closed: raise
+      if stream.socket != nil and not stream.socket.isClosed:
+        stream.socket.close()
+      lastError = error
+  if lastError != nil: raise lastError
+  raise newException(IOError, "No IPv4 or IPv6 address for mail server")
+
 proc verifiedTls(stream: MailStream, host, caFile: string, port: Option[Port]) {.async.} =
   stream.ready = false
   when defined(ssl) and not defined(nimDisableCertificateValidation):
@@ -204,15 +244,16 @@ proc verifiedTls(stream: MailStream, host, caFile: string, port: Option[Port]) {
         raise newException(MailTlsError, "Invalid TLS host or CA path")
       let context = newContext(verifyMode = CVerifyPeer, caFile = caFile)
       defer: context.destroyContext()
+      let deadline = stream.connectDeadline()
       if port.isSome:
-        context.wrapSocket(stream.socket)
-        timed(stream, stream.limits.connectTimeoutMs, stream.socket.connect(host, port.get))
-      else:
-        if stream.offset != stream.buffer.len:
-          raise newException(MailTlsError, "Unexpected plaintext after upgrade")
-        context.wrapConnectedSocket(stream.socket, handshakeAsClient, host)
-        # asyncnet defers the handshake until I/O. Drive it without sending data.
-        timed(stream, stream.limits.connectTimeoutMs, stream.socket.send(nil, 0, {}))
+        await stream.dial(host, port.get, deadline)
+      elif stream.offset != stream.buffer.len:
+        raise newException(MailTlsError, "Unexpected plaintext after upgrade")
+      context.wrapConnectedSocket(stream.socket, handshakeAsClient, host)
+      # asyncnet defers the handshake until I/O. Drive it without sending data.
+      let budget = deadline.remainingMs()
+      timed(stream, budget, stream.socket.send(nil, 0, {}))
+      discard deadline.remainingMs()
       verifyIdentity(stream.socket, host)
       stream.verified = true
       stream.ready = true
@@ -237,12 +278,16 @@ proc verifiedTls(stream: MailStream, host, caFile: string, port: Option[Port]) {
 
 proc open*(stream: MailStream, host: string, port: Port, useSsl: bool,
            caFile: string) {.async.} =
-  if stream.shutdownFuture != nil or stream.socket.isClosed:
+  if stream.shutdownFuture != nil or stream.closed or stream.socket != nil:
     raise newException(IncompleteResponseError, "mail connection closed")
   if useSsl:
     await stream.verifiedTls(host, caFile, some(port))
   else:
-    timed(stream, stream.limits.connectTimeoutMs, stream.socket.connect(host, port))
+    try:
+      await stream.dial(host, port, stream.connectDeadline())
+    except CatchableError:
+      stream.close()
+      raise
     stream.ready = true
 
 proc upgrade*(stream: MailStream, host, caFile: string): Future[void] =

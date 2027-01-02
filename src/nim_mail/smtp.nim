@@ -176,7 +176,7 @@ proc connect*(client: SmtpClient | AsyncSmtpClient,
     validateIdentity(startTlsIdentity)
   elif startTlsIdentity.len > 0:
     raise newException(ValueError, "STARTTLS identity requires startTls")
-  client.stream = newMailStream(client.limits, client.host)
+  client.stream = newMailStream(client.limits)
   try:
     runIo(client, client.stream.open(client.host, client.port, client.useSsl, client.caFile))
     result = runIo(client, client.stream.readReply())

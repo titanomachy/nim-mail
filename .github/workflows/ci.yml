@@ -31,6 +31,11 @@ jobs:
         with:
           nim-version: ${{ matrix.nim }}
           repo-token: ${{ github.token }}
+      - name: Set up loopback hostnames
+        run: |
+          printf '%s\n' '::1 mail-v6.test mail-dual.test' '127.0.0.1 mail-dual.test' | sudo tee -a /etc/hosts
+          echo "NIM_MAIL_IPV6_HOST=mail-v6.test" >> "$GITHUB_ENV"
+          echo "NIM_MAIL_DUAL_HOST=mail-dual.test" >> "$GITHUB_ENV"
       - name: Install OpenSSL development files
         run: |
           sudo apt-get update
@@ -77,8 +82,54 @@ jobs:
           path: build/pages
           include-hidden-files: true
 
+  portability:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: jiro4989/setup-nim-action@ffdfa74c59695df1548c2048caf44dc1c60220a3 # v2.5.2
+        with:
+          nim-version: stable
+          repo-token: ${{ github.token }}
+      - name: Test IPv4 and IPv6 sockets
+        env:
+          NIM_MAIL_DUAL_HOST: localhost
+        run: nim c -r --outdir:build tests/test_transport.nim
+      - name: Select Homebrew OpenSSL
+        if: runner.os == 'macOS'
+        run: |
+          prefix="$(brew --prefix openssl@3)"
+          echo "$prefix/bin" >> "$GITHUB_PATH"
+          echo "DYLD_LIBRARY_PATH=$prefix/lib" >> "$GITHUB_ENV"
+          echo "SSL_VERSION=3" >> "$GITHUB_ENV"
+      - name: Select Windows OpenSSL
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $bin = "$env:ProgramFiles\OpenSSL\bin"
+          if (!(Test-Path "$bin\libssl-3-x64.dll")) {
+            $bin = "$env:ProgramFiles\Git\mingw64\bin"
+          }
+          if (!(Test-Path "$bin\libssl-3-x64.dll")) { throw "Missing OpenSSL 3 DLLs" }
+          $bin >> $env:GITHUB_PATH
+          "SSL_VERSION=3-x64" >> $env:GITHUB_ENV
+      - name: Test local mail sessions
+        run: |
+          nim c -d:ssl -d:sslVersion=${{ env.SSL_VERSION }} --outdir:build tests/test_local.nim
+          ./build/test_local
+      - name: Test TLS sessions and shutdown
+        run: |
+          nim c -d:ssl -d:sslVersion=${{ env.SSL_VERSION }} --outdir:build tests/test_tls.nim
+          ./build/test_tls
+
   deploy:
-    needs: test
+    needs: [test, portability]
     if: github.event_name == 'push' && github.ref == 'refs/heads/master' && github.repository == 'titanomachy/nim-mail'
     runs-on: ubuntu-24.04
     permissions:

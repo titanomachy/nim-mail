@@ -38,7 +38,8 @@ or use one protocol module on its own.
 
 ## Platform support
 
-Tested on Linux x86-64 with Nim's C backend. Windows and macOS are unverified.
+CI runs the full Nimble suite on Linux and local transport, protocol and TLS
+tests on Windows and macOS with Nim's C backend.
 
 ## Requirements
 

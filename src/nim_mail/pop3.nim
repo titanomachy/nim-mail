@@ -162,7 +162,7 @@ proc connect*(client: Pop3Client | AsyncPop3Client) {.multisync.} =
   ## Start a fresh session deadline before connecting and reading the greeting.
   client.stream.close()
   validateTlsMode(client.useSsl, client.startTls)
-  client.stream = newMailStream(client.limits, client.host)
+  client.stream = newMailStream(client.limits)
   runIo(client, client.stream.open(client.host, client.port, client.useSsl, client.caFile))
   let line = runIo(client, client.stream.readLine())
   let resp = parseResponse(line)
