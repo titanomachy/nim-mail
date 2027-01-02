@@ -1,6 +1,6 @@
 ## One scripted loopback connection per test. The server runs independently
 ## so blocking clients and async clients can use the same scripts.
-import std/[atomics, net, os]
+import std/[atomics, monotimes, net, os, times]
 from std/nativesockets import selectRead, selectWrite, setBlocking, recv
 when defined(windows):
   from std/winlean import WSAECONNRESET, wsaGetLastError
@@ -28,9 +28,10 @@ func reply*(data: string): Step =
   ## Send one fragment verbatim, including any line endings.
   Step(action: sendBytes, data: data)
 
-func expectCommand*(command: string): Step =
+func expectCommand*(command: string, minDelayMs: Natural = 0): Step =
   ## Match the entire command including its required CRLF.
-  Step(action: readCommand, data: command & "\r\n")
+  ## Measure any minimum delay from the start of the preceding reply.
+  Step(action: readCommand, data: command & "\r\n", milliseconds: minDelayMs)
 
 func expectData*(message: string): Step =
   ## Compare the canonical message after undoing SMTP transparency.
@@ -74,7 +75,7 @@ proc readAbortiveClose(peer: Socket, withinMs: Natural) =
       if error.int32 != ECONNRESET: raiseOSError(error)
 
 when defined(ssl):
-  import std/[monotimes, openssl, times]
+  import std/openssl
 
   func dropWithoutAlert*(): Step =
     Step(action: bareEof)
@@ -130,6 +131,7 @@ proc serve(session: ptr Session) {.thread.} =
     var peer: Socket
     session.listener.accept(peer)
     defer: peer.close()
+    var replyStarted: MonoTime
     for index, step in session.script:
       case step.action
       of handshake, expectRejection:
@@ -148,7 +150,9 @@ proc serve(session: ptr Session) {.thread.} =
             raise
         else:
           raise newException(IOError, "TLS server requires -d:ssl")
-      of sendBytes: peer.send(step.data)
+      of sendBytes:
+        replyStarted = getMonoTime()
+        peer.send(step.data)
       of signal: step.flag[].store(true)
       of delay: sleep(step.milliseconds)
       of checkSilence:
@@ -198,6 +202,9 @@ proc serve(session: ptr Session) {.thread.} =
       of readCommand:
         if peer.recv(step.data.len, TimeoutMs) != step.data:
           raise newException(IOError, "Unexpected command at step " & $(index + 1))
+        if step.milliseconds > 0 and
+            (getMonoTime() - replyStarted).inMilliseconds < step.milliseconds:
+          raise newException(IOError, "Premature command at step " & $(index + 1))
   except CatchableError as error:
     session.failure = error.msg
 

@@ -11,6 +11,15 @@ suite "Local server":
         peer.connect(Loopback, port)
         peer.send("QUIT\r\n")
 
+  test "an immediate DONE fails the minimum delay check":
+    expect IOError:
+      withServer([reply("+ idling\r\n"), expectCommand("DONE", minDelayMs = 3_000)], port):
+        let peer = newSocket()
+        defer: peer.close()
+        peer.connect(Loopback, port)
+        check peer.recv(10, 1000) == "+ idling\r\n"
+        peer.send("DONE\r\n")
+
   test "send fragments and close on demand":
     withServer([reply("hel"), pauseMs(5), reply("lo"), dropConnection(),
                 reply("unreachable")], port):

@@ -59,7 +59,7 @@ template idleTests(constructor: untyped) =
         check updates == @["0 RECENT", "1 EXISTS"]
 
     test "expire quietly, then re-enter IDLE and finish a split FETCH across DONE":
-      withServer(listening & @[expectSilence(15), expectCommand("DONE"),
+      withServer(listening & @[expectCommand("DONE", minDelayMs = 15),
                   reply("A1 OK done\r\n"), expectCommand("A2 IDLE"),
                   reply("+ ready\r\n* 3 FETCH (BODY[] {7}\r\nA2 "),
                   expectCommand("DONE"), reply("OK\r\n UID 9)\r\nA2 OK done\r\n"),
