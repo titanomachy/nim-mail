@@ -376,9 +376,16 @@ when defined(ssl) and not defined(nimDisableCertificateValidation):
   import nim_mail/private/transport
   from std/nativesockets import osInvalidSocket
 
-  type ClientEnding = enum notify, bareTcp, extraData, stalled
+  when defined(windows):
+    from std/winlean import setsockopt, SOL_SOCKET, SO_LINGER, SockLen
+    type TLinger {.importc: "struct linger", header: "<winsock2.h>".} = object
+      l_onoff, l_linger: cushort
+  else:
+    from std/posix import setsockopt, SOL_SOCKET, SO_LINGER, SockLen, TLinger
 
-  proc referenceClient(ending: ClientEnding) =
+  type ClientEnding = enum notify, bareTcp, resetTcp, extraData, stalled
+
+  proc referenceClient(ending: ClientEnding, observation = expectTlsShutdown(500)) =
     let context = newContext(verifyMode = CVerifyPeer, caFile = directory / "trusted.pem")
     defer: context.destroyContext()
     let socket = newSocket()
@@ -389,7 +396,7 @@ when defined(ssl) and not defined(nimDisableCertificateValidation):
     doAssert tls != nil
     defer: SSL_free(tls)
     withServer([startTls(directory / "valid.pem", directory / "server.key"),
-                reply("!"), expectTlsShutdown(500)], port):
+                reply("!"), observation], port):
       socket.connect(Loopback, port)
       doAssert SSL_set_fd(tls, socket.getFd()) == 1
       doAssert SSL_connect(tls) == 1
@@ -400,12 +407,18 @@ when defined(ssl) and not defined(nimDisableCertificateValidation):
         doAssert SSL_shutdown(tls) >= 0
         doAssert (SSL_get_shutdown(tls) and SSL_SENT_SHUTDOWN) != 0
       of bareTcp: socket.close()
+      of resetTcp:
+        var linger = TLinger(l_onoff: 1, l_linger: 0)
+        doAssert setsockopt(socket.getFd(), SOL_SOCKET, SO_LINGER, addr linger,
+                            SockLen(sizeof(linger))) == 0
+        socket.close()
       of extraData: doAssert SSL_write(tls, "x", 1) == 1
       of stalled: discard # Socket stays open until the worker joins.
 
-  proc checkShutdownFailure(ending: ClientEnding, expected: string) =
+  proc checkShutdownFailure(ending: ClientEnding, expected: string,
+                            observation = expectTlsShutdown(500)) =
     try:
-      referenceClient(ending)
+      referenceClient(ending, observation)
       fail()
     except IOError as error:
       check error.msg == expected
@@ -420,6 +433,16 @@ when defined(ssl) and not defined(nimDisableCertificateValidation):
         checkShutdownFailure(extraData, "Unexpected application data before TLS shutdown")
       test "bounds the wait for a silent client":
         checkShutdownFailure(stalled, "Timed out waiting for TLS close_notify")
+
+    suite "TCP abort observer":
+      test "accepts bare EOF and a connection reset":
+        referenceClient(bareTcp, expectAbort())
+        referenceClient(resetTcp, expectAbort())
+      test "rejects a TLS alert and application data":
+        for ending in [notify, extraData]:
+          checkShutdownFailure(ending, "Unexpected bytes before TCP abort", expectAbort())
+      test "bounds the wait for a silent client":
+        checkShutdownFailure(stalled, "Timed out waiting for TCP abort", expectAbort(500))
 
   const bye = "* BYE closing\r\n"
 

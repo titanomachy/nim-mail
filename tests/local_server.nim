@@ -2,6 +2,10 @@
 ## so blocking clients and async clients can use the same scripts.
 import std/[atomics, net, os]
 from std/nativesockets import selectRead, selectWrite, setBlocking, recv
+when defined(windows):
+  from std/winlean import WSAECONNRESET, wsaGetLastError
+else:
+  from std/posix import ECONNRESET
 
 const
   Loopback* = "127.0.0.1"
@@ -44,9 +48,27 @@ func dropConnection*(): Step =
 func expectDisconnect*(withinMs: Positive = TimeoutMs): Step =
   Step(action: readEof, milliseconds: withinMs)
 
-func expectAbort*(): Step =
-  ## Require TCP EOF without another command or even an encrypted TLS alert.
-  Step(action: readAbort)
+func expectAbort*(withinMs: Positive = TimeoutMs): Step =
+  ## Require TCP EOF or reset without another command or even a TLS alert.
+  Step(action: readAbort, milliseconds: withinMs)
+
+proc readAbortiveClose(peer: Socket, withinMs: Natural) =
+  let fd = peer.getFd()
+  var sockets = @[fd]
+  let ready = selectRead(sockets, withinMs)
+  if ready < 0: raiseOSError(osLastError())
+  if ready == 0: raise newException(IOError, "Timed out waiting for TCP abort")
+  # Read raw bytes so a TLS close_notify cannot masquerade as EOF.
+  var octet: char
+  let count = recv(fd, addr octet, 1, 0)
+  if count > 0: raise newException(IOError, "Unexpected bytes before TCP abort")
+  if count < 0:
+    when defined(windows):
+      let error = wsaGetLastError()
+      if error != WSAECONNRESET: raiseOSError(OSErrorCode(error))
+    else:
+      let error = osLastError()
+      if error.int32 != ECONNRESET: raiseOSError(error)
 
 when defined(ssl):
   import std/[monotimes, openssl, times]
@@ -129,18 +151,14 @@ proc serve(session: ptr Session) {.thread.} =
         var pending = @[peer.getFd()]
         if selectRead(pending, step.milliseconds) != 0:
           raise newException(IOError, "Client sent data or closed before the final reply")
-      of bareEof:
+      of bareEof, readAbort:
         when defined(ssl):
-          # Simulate lost TCP without std/net.close sending an alert.
-          SSL_set_shutdown(peer.sslHandle, SSL_SENT_SHUTDOWN or SSL_RECEIVED_SHUTDOWN)
-        return
+          # Don't let std/net.close send an alert on a lost or reset connection.
+          if peer.isSsl:
+            SSL_set_shutdown(peer.sslHandle, SSL_SENT_SHUTDOWN or SSL_RECEIVED_SHUTDOWN)
+        if step.action == bareEof: return
+        peer.readAbortiveClose(step.milliseconds)
       of disconnect: return
-      of readAbort:
-        var sockets = @[peer.getFd()]
-        var octet: char
-        if selectRead(sockets, TimeoutMs) <= 0 or
-            recv(peer.getFd(), addr octet, 1, 0) != 0:
-          raise newException(IOError, "Expected immediate TCP EOF")
       of readEof:
         if peer.recv(1, step.milliseconds) != "":
           raise newException(IOError, "Expected client disconnect")
